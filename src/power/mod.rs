@@ -3,6 +3,7 @@
 //! levers themselves are Windows only.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod apply;
 #[cfg(windows)]
 pub mod atk;
 #[cfg(windows)]
