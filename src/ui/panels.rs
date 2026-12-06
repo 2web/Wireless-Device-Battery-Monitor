@@ -1056,6 +1056,21 @@ impl Panel {
                     cx,
                 ),
             ));
+            use crate::sensors::Metric;
+            for (key, id, metric) in [
+                ("sensor_cpu_temp", "sensor-cpu-temp", Metric::CpuTemp),
+                ("sensor_gpu_temp", "sensor-gpu-temp", Metric::GpuTemp),
+                ("sensor_cpu_fan", "sensor-cpu-fan", Metric::CpuFan),
+                ("sensor_gpu_fan", "sensor-gpu-fan", Metric::GpuFan),
+            ] {
+                let on = p.sensor_icons.enabled(metric);
+                group = group.child(self.group(
+                    key,
+                    k,
+                    false,
+                    self.switch(id, on, Some(Command::SetSensorIcon(metric, !on)), k, cx),
+                ));
+            }
         }
         let low = [0, 10, 20, 30];
         group = group.child(

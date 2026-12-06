@@ -170,6 +170,50 @@ fn default_true() -> bool {
     true
 }
 
+/// Per-metric switches for the sensor tray icons; all on by default (an icon
+/// still appears only when its value can be read).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SensorIcons {
+    pub cpu_temp: bool,
+    pub gpu_temp: bool,
+    pub cpu_fan: bool,
+    pub gpu_fan: bool,
+}
+impl Default for SensorIcons {
+    fn default() -> Self {
+        Self {
+            cpu_temp: true,
+            gpu_temp: true,
+            cpu_fan: true,
+            gpu_fan: true,
+        }
+    }
+}
+impl SensorIcons {
+    fn slot(&mut self, m: crate::sensors::Metric) -> &mut bool {
+        use crate::sensors::Metric;
+        match m {
+            Metric::CpuTemp => &mut self.cpu_temp,
+            Metric::GpuTemp => &mut self.gpu_temp,
+            Metric::CpuFan => &mut self.cpu_fan,
+            Metric::GpuFan => &mut self.gpu_fan,
+        }
+    }
+    pub fn enabled(&self, m: crate::sensors::Metric) -> bool {
+        use crate::sensors::Metric;
+        match m {
+            Metric::CpuTemp => self.cpu_temp,
+            Metric::GpuTemp => self.gpu_temp,
+            Metric::CpuFan => self.cpu_fan,
+            Metric::GpuFan => self.gpu_fan,
+        }
+    }
+    pub fn set(&mut self, m: crate::sensors::Metric, on: bool) {
+        *self.slot(m) = on;
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Prefs {
@@ -213,6 +257,9 @@ pub struct Prefs {
     /// 是否为任务栏多设备小组件绘制半透明底框以适配透明任务栏。
     #[serde(default)]
     pub taskbar_backdrop: bool,
+    /// Which CPU/GPU sensor tray icons may be shown (Windows).
+    #[serde(default)]
+    pub sensor_icons: SensorIcons,
     /// 上次展示 GitHub Star 支持提示的时间戳（Unix 秒；0 表示尚未展示过）。
     #[serde(default)]
     pub last_star_prompt_at: u64,
@@ -252,6 +299,7 @@ impl Default for Prefs {
             taskbar_position: Default::default(),
             taskbar_layout: Default::default(),
             taskbar_backdrop: false,
+            sensor_icons: Default::default(),
             last_star_prompt_at: 0,
             last_seen_release_notes_version: String::new(),
             show_release_notes_on_update: true,
@@ -1283,6 +1331,7 @@ pub enum Command {
     SetTaskbarPosition(TaskbarPosition),
     SetTaskbarLayout(TaskbarLayout),
     SetTaskbarBackdrop(bool),
+    SetSensorIcon(crate::sensors::Metric, bool),
     /// 记录已展示 GitHub Star 支持提示的 Unix 时间戳（秒）。
     RecordStarPrompt(u64),
     /// 标记用户已查阅过指定版本的更新说明，防止再次弹出。
@@ -1423,6 +1472,7 @@ impl Prefs {
             Command::SetTaskbarPosition(v) => self.taskbar_position = v.clone(),
             Command::SetTaskbarLayout(v) => self.taskbar_layout = v.clone(),
             Command::SetTaskbarBackdrop(v) => self.taskbar_backdrop = *v,
+            Command::SetSensorIcon(m, on) => self.sensor_icons.set(*m, *on),
             Command::RecordStarPrompt(ts) if *ts > 0 => {
                 self.last_star_prompt_at = self.last_star_prompt_at.max(*ts);
             }
@@ -2139,6 +2189,25 @@ mod formal_review_tests {
         let bytes = format!(r#"{{"future_field":"{}"}}"#, "a".repeat(4 * 1024 * 1024));
         std::fs::write(&file, bytes).unwrap();
         assert!(Prefs::load(&file).is_err());
+    }
+    #[test]
+    fn legacy_prefs_enable_all_sensor_icons() {
+        let legacy: Prefs = serde_json::from_str(r#"{"glass":30}"#).unwrap();
+        for m in crate::sensors::ALL {
+            assert!(legacy.sensor_icons.enabled(m), "{m:?}");
+        }
+    }
+    #[test]
+    fn set_sensor_icon_changes_one_metric() {
+        use crate::sensors::Metric;
+        let mut prefs = Prefs::default();
+        assert!(prefs.change(&Command::SetSensorIcon(Metric::GpuFan, false), &[]));
+        assert!(!prefs.sensor_icons.enabled(Metric::GpuFan));
+        assert!(prefs.sensor_icons.enabled(Metric::CpuFan));
+        assert!(prefs.sensor_icons.enabled(Metric::CpuTemp));
+        assert!(prefs.sensor_icons.enabled(Metric::GpuTemp));
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap(), prefs);
     }
     #[test]
     fn taskbar_preferences_default_toggle_unbind_resolve_and_round_trip() {

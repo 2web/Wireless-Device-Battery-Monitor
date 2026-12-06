@@ -405,6 +405,30 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "settings.taskbar_layout.inline" => {
             ("单行横排（图标在左）", "Single Row", "В строку (слева)")
         }
+        "settings.sensor_cpu_temp.title" => (
+            "托盘：CPU 温度",
+            "Tray: CPU temperature",
+            "Трей: температура CPU",
+        ),
+        "settings.sensor_gpu_temp.title" => (
+            "托盘：GPU 温度",
+            "Tray: GPU temperature",
+            "Трей: температура GPU",
+        ),
+        "settings.sensor_cpu_fan.title" => {
+            ("托盘：CPU 风扇", "Tray: CPU fan", "Трей: вентилятор CPU")
+        }
+        "settings.sensor_gpu_fan.title" => {
+            ("托盘：GPU 风扇", "Tray: GPU fan", "Трей: вентилятор GPU")
+        }
+        "settings.sensor_cpu_temp.subtitle"
+        | "settings.sensor_gpu_temp.subtitle"
+        | "settings.sensor_cpu_fan.subtitle"
+        | "settings.sensor_gpu_fan.subtitle" => (
+            "单独的托盘图标，仅在可读取数值时显示",
+            "Separate tray icon, shown only when the value can be read",
+            "Отдельная иконка в трее, видна только при наличии данных",
+        ),
         "settings.taskbar_backdrop.title" => (
             "任务栏文字底框",
             "Taskbar Text Backdrop",
@@ -1060,6 +1084,8 @@ mod tests {
                             | "device.bluetooth_short"
                             | "device.connection.bluetooth"
                             | "action.add_bluetooth"
+                            | "sensor.source.lhm"
+                            | "sensor.source.asus"
                     ) || label(Locale::Ru, key)
                         .chars()
                         .any(|c| ('А'..='я').contains(&c)),

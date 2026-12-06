@@ -2347,6 +2347,7 @@ impl Service {
                         | Command::SetTaskbarPosition(_)
                         | Command::SetTaskbarLayout(_)
                         | Command::SetTaskbarBackdrop(_)
+                        | Command::SetSensorIcon(..)
                         | Command::RecordStarPrompt(_)
                         | Command::MarkReleaseNotesSeen(_)
                         | Command::SetShowReleaseNotesOnUpdate(_)
