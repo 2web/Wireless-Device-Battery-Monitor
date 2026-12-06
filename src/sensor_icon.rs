@@ -94,6 +94,7 @@ fn text_coverage(text: &str, size: u32, height: u32) -> Vec<u8> {
         // Largest font whose text fits the width (and the text band height).
         let mut font_px = height as i32;
         let mut font = std::ptr::null_mut();
+        let mut old_font = std::ptr::null_mut();
         while font_px >= 6 {
             font = CreateFontW(
                 -font_px,
@@ -115,6 +116,7 @@ fn text_coverage(text: &str, size: u32, height: u32) -> Vec<u8> {
             let mut ext = SIZE { cx: 0, cy: 0 };
             GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut ext);
             if ext.cx <= size as i32 {
+                old_font = prev;
                 break;
             }
             SelectObject(dc, prev);
@@ -143,6 +145,8 @@ fn text_coverage(text: &str, size: u32, height: u32) -> Vec<u8> {
         }
         SelectObject(dc, old_bmp);
         if !font.is_null() {
+            // A GDI object must be deselected before it is deleted.
+            SelectObject(dc, old_font);
             DeleteObject(font);
         }
         DeleteObject(bmp);
@@ -288,6 +292,30 @@ mod tests {
             );
             big.save(format!("{path}-{size}.png")).unwrap();
         }
+    }
+
+    #[test]
+    fn rendering_does_not_leak_gdi_objects() {
+        use windows_sys::Win32::System::Threading::{
+            GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources,
+        };
+        let count = || unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+        rgba("94°", Metric::CpuTemp, Tone::Hot, true, 32);
+        let before = count();
+        for i in 0..200 {
+            rgba(
+                &format!("{}°", i % 100),
+                Metric::CpuTemp,
+                Tone::Normal,
+                true,
+                32,
+            );
+        }
+        let after = count();
+        assert!(
+            after <= before + 5,
+            "GDI objects grew from {before} to {after}"
+        );
     }
 
     #[test]
