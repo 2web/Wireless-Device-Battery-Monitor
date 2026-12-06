@@ -14,6 +14,7 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 mod menubar;
 mod model;
+mod sensors;
 mod service;
 mod startup;
 mod swap;
