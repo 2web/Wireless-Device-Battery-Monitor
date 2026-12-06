@@ -7,6 +7,8 @@ pub mod asus;
 #[cfg(windows)]
 pub mod d3dkmt;
 #[cfg(windows)]
+pub mod lhm;
+#[cfg(windows)]
 pub mod thermal_zone;
 
 use crate::view::strings::{Locale, label};
