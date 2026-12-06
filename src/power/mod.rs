@@ -8,6 +8,8 @@ pub mod atk;
 #[cfg(windows)]
 pub mod brightness;
 #[cfg(windows)]
+pub mod gpu_users;
+#[cfg(windows)]
 pub mod windows_levers;
 
 use serde::{Deserialize, Serialize};
