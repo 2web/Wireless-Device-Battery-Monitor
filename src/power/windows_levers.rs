@@ -17,7 +17,7 @@ use windows_sys::{
             DM_DISPLAYFREQUENCY, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
         },
         System::{
-            LibraryLoader::{GetProcAddress, LoadLibraryW},
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
             Power::PowerGetActiveScheme,
         },
     },
@@ -51,7 +51,12 @@ pub fn overlay_of(g: &GUID) -> Option<Overlay> {
 fn powrprof(name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> {
     let dll: Vec<u16> = "powrprof.dll".encode_utf16().chain([0]).collect();
     unsafe {
-        let h = LoadLibraryW(dll.as_ptr());
+        // System32 only: never a powrprof.dll planted next to the exe.
+        let h = LoadLibraryExW(
+            dll.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
         if h.is_null() {
             return None;
         }
