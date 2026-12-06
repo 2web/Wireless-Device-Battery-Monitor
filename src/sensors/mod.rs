@@ -2,6 +2,9 @@
 //! The value types and formatting here are platform independent; the sources
 //! and the polling thread are Windows only.
 
+#[cfg(windows)]
+pub mod asus;
+
 use crate::view::strings::{Locale, label};
 use serde::{Deserialize, Serialize};
 
