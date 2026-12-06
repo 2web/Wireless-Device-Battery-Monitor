@@ -123,6 +123,39 @@ pub fn tooltip(m: Metric, s: Sample, locale: Locale) -> String {
     format!("{name}: {value} ({})", label(locale, s.source.key()))
 }
 
+/// One entry per metric, in [`ALL`] order.
+pub type Snapshot = [Option<Sample>; 4];
+
+/// First available candidate. Order: LHM, ASUS, D3DKMT, thermal zone.
+pub fn pick(candidates: [Option<Sample>; 4]) -> Option<Sample> {
+    candidates.into_iter().flatten().next()
+}
+
+/// Keeps the last value through up to three failed polls, so one hiccup does
+/// not make an icon blink away.
+#[derive(Default)]
+pub struct Holder {
+    last: Option<Sample>,
+    misses: u8,
+}
+
+impl Holder {
+    const MAX_MISSES: u8 = 3;
+
+    pub fn update(&mut self, fresh: Option<Sample>) -> Option<Sample> {
+        if fresh.is_some() {
+            self.last = fresh;
+            self.misses = 0;
+        } else {
+            self.misses = self.misses.saturating_add(1);
+            if self.misses > Self::MAX_MISSES {
+                self.last = None;
+            }
+        }
+        self.last
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +206,43 @@ mod tests {
             tooltip(Metric::GpuTemp, a, Locale::Ru),
             "Температура GPU: видеокарта в режиме сна"
         );
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    fn s(value: Value, source: SensorSource) -> Option<Sample> {
+        Some(Sample { value, source })
+    }
+
+    #[test]
+    fn pick_prefers_lhm_per_metric() {
+        let asus = s(Value::Rpm(4000), SensorSource::Asus);
+        let lhm = s(Value::Rpm(3900), SensorSource::Lhm);
+        assert_eq!(pick([None, asus, None, None]), asus);
+        assert_eq!(pick([lhm, asus, None, None]), lhm);
+        assert_eq!(pick([None, None, None, None]), None);
+    }
+
+    #[test]
+    fn holder_keeps_value_for_three_misses() {
+        let v = s(Value::Celsius(60.0), SensorSource::D3dkmt);
+        let mut h = Holder::default();
+        assert_eq!(h.update(v), v);
+        for _ in 0..3 {
+            assert_eq!(h.update(None), v);
+        }
+        assert_eq!(h.update(None), None);
+        assert_eq!(h.update(v), v);
+    }
+
+    #[test]
+    fn holder_never_emits_without_a_first_value() {
+        let mut h = Holder::default();
+        for _ in 0..5 {
+            assert_eq!(h.update(None), None);
+        }
     }
 }
