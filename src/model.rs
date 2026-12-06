@@ -1352,6 +1352,8 @@ pub enum Command {
     /// Fn+F5.
     CyclePowerMode,
     SetArmouryDisabled(bool),
+    /// Handled by the Windows host (elevated restore), not a prefs change.
+    RestoreArmoury,
     /// 记录已展示 GitHub Star 支持提示的 Unix 时间戳（秒）。
     RecordStarPrompt(u64),
     /// 标记用户已查阅过指定版本的更新说明，防止再次弹出。

@@ -122,6 +122,88 @@ pub enum Lever {
     Brightness,
 }
 
+/// What the host does when the power prefs change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerStep {
+    /// Disable Armoury Crate if it runs (elevated copy, UAC).
+    DisableArmoury,
+    Apply(PowerMode),
+    /// Back to Balanced and stop reasserting.
+    Off,
+    StartHotkey,
+    StopHotkey,
+    /// Tell the user Armoury Crate can be restored in settings.
+    OfferRestore,
+}
+
+pub fn power_transition(
+    old: &crate::model::PowerPrefs,
+    new: &crate::model::PowerPrefs,
+) -> Vec<PowerStep> {
+    match (old.enabled, new.enabled) {
+        (false, true) => vec![
+            PowerStep::DisableArmoury,
+            PowerStep::Apply(new.mode),
+            PowerStep::StartHotkey,
+        ],
+        (true, true) if old.mode != new.mode => vec![PowerStep::Apply(new.mode)],
+        (true, false) => {
+            let mut steps = vec![PowerStep::Off, PowerStep::StopHotkey];
+            if new.armoury_disabled {
+                steps.push(PowerStep::OfferRestore);
+            }
+            steps
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn lever_name(locale: crate::view::strings::Locale, l: Lever) -> &'static str {
+    let key = match l {
+        Lever::Asus => "power.lever.asus",
+        Lever::Overlay => "power.lever.overlay",
+        Lever::Eco => "power.lever.eco",
+        Lever::Refresh => "power.lever.refresh",
+        Lever::Brightness => "power.lever.brightness",
+    };
+    crate::view::strings::label(locale, key)
+}
+
+/// Notification body for an applied mode; `None` when everything applied.
+/// Only localised reasons (`power.*` keys) are shown; raw errors go to the log.
+pub fn report_notice(locale: crate::view::strings::Locale, r: &apply::Report) -> Option<String> {
+    use crate::view::strings::label;
+    let mut lines = Vec::new();
+    if let Some(b) = &r.eco_blocked {
+        lines.push(if b.external_display {
+            label(locale, "power.notice.eco_display").to_owned()
+        } else {
+            label(locale, "power.notice.eco_apps").replace("{apps}", &b.apps.join(", "))
+        });
+    }
+    if !r.failed.is_empty() {
+        let levers: Vec<String> = r
+            .failed
+            .iter()
+            .map(|(l, e)| {
+                let name = lever_name(locale, *l);
+                if e.starts_with("power.") {
+                    format!("{name} ({})", label(locale, e))
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect();
+        lines.push(label(locale, "power.notice.failed").replace("{levers}", &levers.join(", ")));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+pub fn drift_notice(locale: crate::view::strings::Locale, levers: &[Lever]) -> String {
+    let names: Vec<&str> = levers.iter().map(|l| lever_name(locale, *l)).collect();
+    crate::view::strings::label(locale, "power.notice.drift").replace("{levers}", &names.join(", "))
+}
+
 const REAPPLY_EVERY: Duration = Duration::from_secs(10);
 const FAILURES_TO_REPORT: u32 = 3;
 
@@ -193,6 +275,111 @@ mod tests {
                 refresh: Refresh::Max,
                 brightness: 100
             }
+        );
+    }
+
+    use crate::model::PowerPrefs;
+
+    #[test]
+    fn enabling_disables_armoury_then_applies() {
+        let off = PowerPrefs::default();
+        let on = PowerPrefs {
+            enabled: true,
+            ..off.clone()
+        };
+        assert_eq!(
+            power_transition(&off, &on),
+            vec![
+                PowerStep::DisableArmoury,
+                PowerStep::Apply(PowerMode::Balanced),
+                PowerStep::StartHotkey
+            ]
+        );
+    }
+
+    #[test]
+    fn mode_change_applies_only_when_enabled() {
+        let on = PowerPrefs {
+            enabled: true,
+            ..Default::default()
+        };
+        let gaming = PowerPrefs {
+            mode: PowerMode::Gaming,
+            ..on.clone()
+        };
+        assert_eq!(
+            power_transition(&on, &gaming),
+            vec![PowerStep::Apply(PowerMode::Gaming)]
+        );
+        let off = PowerPrefs::default();
+        assert_eq!(
+            power_transition(
+                &off,
+                &PowerPrefs {
+                    mode: PowerMode::Gaming,
+                    ..off.clone()
+                }
+            ),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn disabling_reverts_and_offers_restore() {
+        let on = PowerPrefs {
+            enabled: true,
+            mode: PowerMode::Battery,
+            armoury_disabled: true,
+        };
+        let off = PowerPrefs {
+            enabled: false,
+            mode: PowerMode::Balanced,
+            armoury_disabled: true,
+        };
+        assert_eq!(
+            power_transition(&on, &off),
+            vec![
+                PowerStep::Off,
+                PowerStep::StopHotkey,
+                PowerStep::OfferRestore
+            ]
+        );
+    }
+
+    #[test]
+    fn report_notice_texts() {
+        use crate::view::strings::Locale;
+        use apply::{EcoBlock, Report};
+        assert_eq!(report_notice(Locale::Ru, &Report::default()), None);
+        let blocked = Report {
+            failed: vec![],
+            eco_blocked: Some(EcoBlock {
+                external_display: false,
+                apps: vec!["game".into(), "steam".into()],
+            }),
+        };
+        assert_eq!(
+            report_notice(Locale::Ru, &blocked).unwrap(),
+            "Видеокарта не выключена: её используют game, steam"
+        );
+        let display = Report {
+            failed: vec![
+                (Lever::Overlay, "power.error.not_balanced_scheme".into()),
+                (Lever::Refresh, "x".into()),
+            ],
+            eco_blocked: Some(EcoBlock {
+                external_display: true,
+                apps: vec!["game".into()],
+            }),
+        };
+        assert_eq!(
+            report_notice(Locale::Ru, &display).unwrap(),
+            "Видеокарта не выключена: подключён внешний монитор\n\
+             Не применено: режим питания Windows (активна не сбалансированная схема Windows), частота экрана"
+        );
+        assert_eq!(
+            drift_notice(Locale::Ru, &[Lever::Eco, Lever::Overlay]),
+            "Режим сбивается: видеокарта, режим питания Windows"
         );
     }
 

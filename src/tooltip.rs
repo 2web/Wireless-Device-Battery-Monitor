@@ -42,6 +42,19 @@ pub struct Content {
 impl Content {
     pub fn of(state: &State) -> Self {
         let locale = locale(&state.prefs);
+        // Current power mode as one more line (Windows power control on).
+        let power = state.prefs.power.enabled.then(|| Device {
+            name: label(locale, "tray.power").into(),
+            icon: None,
+            icon_color: None,
+            value: label(
+                locale,
+                &format!("power.mode.{}", state.prefs.power.mode.key()),
+            )
+            .into(),
+            charge: None,
+            tone: BatteryTone::Normal,
+        });
         Self {
             rows: state
                 .rows
@@ -76,6 +89,7 @@ impl Content {
                         ),
                     }
                 })
+                .chain(power)
                 .collect(),
             theme: state.prefs.theme.clone(),
             locale,
@@ -110,6 +124,24 @@ impl Content {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+#[cfg(test)]
+#[test]
+fn power_mode_line_only_when_power_control_is_on() {
+    let mut state = State::demo();
+    state.prefs.lang = crate::model::Language::En;
+    let n = Content::of(&state).rows.len();
+    state.prefs.power.enabled = true;
+    state.prefs.power.mode = crate::power::PowerMode::Battery;
+    let content = Content::of(&state);
+    assert_eq!(content.rows.len(), n + 1);
+    let last = content.rows.last().unwrap();
+    assert_eq!(
+        (last.name.as_str(), last.value.as_str()),
+        ("Power", "On battery")
+    );
+    assert_eq!(last.charge, None);
 }
 
 #[cfg(test)]

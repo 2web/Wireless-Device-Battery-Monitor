@@ -2352,6 +2352,7 @@ impl Service {
                         | Command::SetPowerMode(_)
                         | Command::CyclePowerMode
                         | Command::SetArmouryDisabled(_)
+                        | Command::RestoreArmoury
                         | Command::RecordStarPrompt(_)
                         | Command::MarkReleaseNotesSeen(_)
                         | Command::SetShowReleaseNotesOnUpdate(_)

@@ -40,6 +40,7 @@ pub struct Report {
 }
 
 impl Report {
+    #[cfg(test)]
     pub fn is_clean(&self) -> bool {
         self.failed.is_empty() && self.eco_blocked.is_none()
     }
@@ -106,10 +107,7 @@ pub fn reassert(
             continue;
         }
         // A blocked Eco is not a failure; it is tried again later.
-        let ok = match write(plan, l, levers) {
-            Ok(_) => true,
-            Err(_) => false,
-        };
+        let ok = write(plan, l, levers).is_ok();
         if guard.record(l, ok) {
             report.push(l);
         }

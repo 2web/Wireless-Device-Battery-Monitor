@@ -88,6 +88,7 @@ pub fn brightness_supported() -> bool {
 }
 
 /// Current brightness of the built-in panel, percent.
+#[cfg(test)]
 pub fn current_brightness() -> Option<u8> {
     let s = connect().ok()?;
     let obj = first(&s, "WmiMonitorBrightness")?;

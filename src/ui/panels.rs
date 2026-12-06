@@ -1071,6 +1071,58 @@ impl Panel {
                     self.switch(id, on, Some(Command::SetSensorIcon(metric, !on)), k, cx),
                 ));
             }
+            let power = &p.power;
+            group = group.child(self.group(
+                "power_control",
+                k,
+                false,
+                self.switch(
+                    "power-control",
+                    power.enabled,
+                    Some(Command::SetPowerControl(!power.enabled)),
+                    k,
+                    cx,
+                ),
+            ));
+            if power.enabled {
+                let modes = crate::power::MODES
+                    .iter()
+                    .map(|m| {
+                        (
+                            self.t(&format!("power.mode.{}", m.key())),
+                            Command::SetPowerMode(*m),
+                            *m == power.mode,
+                        )
+                    })
+                    .collect();
+                group = group.child(self.group(
+                    "power_mode",
+                    k,
+                    true,
+                    self.segments("power-mode", modes, k, cx),
+                ));
+            }
+            if power.armoury_disabled {
+                group = group.child(
+                    self.group(
+                        "armoury_restore",
+                        k,
+                        false,
+                        action("armoury-restore")
+                            .px(px(10.))
+                            .h(px(28.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(k.line())
+                            .bg(k.control())
+                            .hover(move |d| d.bg(k.selected()))
+                            .child(txt(self.t("settings.armoury_restore.title"), 12., k.text()))
+                            .on_click(
+                                cx.listener(|s, _, _, cx| s.issue(Command::RestoreArmoury, cx)),
+                            ),
+                    ),
+                );
+            }
         }
         let low = [0, 10, 20, 30];
         group = group.child(

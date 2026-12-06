@@ -194,6 +194,7 @@ pub fn internal_display() -> bool {
     internal_name().is_some()
 }
 
+#[cfg(test)]
 pub fn current_refresh() -> Option<u32> {
     current_mode(&internal_name()?).map(|dm| dm.dmDisplayFrequency)
 }
