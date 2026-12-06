@@ -14,6 +14,8 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 mod menubar;
 mod model;
+#[cfg(windows)]
+mod sensor_icon;
 mod sensors;
 mod service;
 mod startup;

@@ -157,6 +157,7 @@ enum Msg {
     Action(Command),
     UpdateHandoff(Result<std::process::ChildStdin, String>),
     Install(bool),
+    Sensors(crate::sensors::Snapshot),
     Quit,
 }
 #[derive(Clone)]
@@ -466,6 +467,69 @@ fn menu(key: &MenuKey) -> Menu {
     ));
     m
 }
+/// What a sensor icon currently shows; redraw only when it changes.
+type SensorKey = (String, crate::sensors::Tone, String, icon::Appearance);
+
+/// The up to four CPU/GPU sensor icons, each its own tray entry.
+#[derive(Default)]
+struct SensorTrays {
+    icons: [Option<(tray_icon::TrayIcon, SensorKey)>; 4],
+    snapshot: crate::sensors::Snapshot,
+}
+
+impl SensorTrays {
+    fn sync(
+        &mut self,
+        prefs: &SensorIcons,
+        a: icon::Appearance,
+        locale: Locale,
+        menu_key: &MenuKey,
+    ) -> Result<(), String> {
+        use crate::{sensor_icon, sensors};
+        let want = sensor_icon::wanted(&self.snapshot, prefs);
+        for (i, m) in sensors::ALL.into_iter().enumerate() {
+            let (true, Some(s)) = (want[i], self.snapshot[i]) else {
+                self.icons[i] = None;
+                continue;
+            };
+            let key: SensorKey = (
+                sensors::icon_text(s.value),
+                sensors::tone(s.value),
+                sensors::tooltip(m, s, locale),
+                a,
+            );
+            let draw = |k: &SensorKey| sensor_icon::draw(&k.0, m, k.1, k.3);
+            match &mut self.icons[i] {
+                Some((_, old)) if *old == key => {}
+                Some((tray, old)) => {
+                    tray.set_icon(Some(draw(&key)?))
+                        .map_err(|e| e.to_string())?;
+                    tray.set_tooltip(Some(&key.2)).map_err(|e| e.to_string())?;
+                    *old = key;
+                }
+                slot @ None => {
+                    let tray = TrayIconBuilder::new()
+                        .with_id(sensor_icon::tray_id(m))
+                        .with_icon(draw(&key)?)
+                        .with_tooltip(&key.2)
+                        .with_menu(Box::new(menu(menu_key)))
+                        .with_menu_on_left_click(false)
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    *slot = Some((tray, key));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_menu(&self, menu_key: &MenuKey) {
+        for (tray, _) in self.icons.iter().flatten() {
+            tray.set_menu(Some(Box::new(menu(menu_key))));
+        }
+    }
+}
+
 fn balloon(tray: &tray_icon::TrayIcon, title: &str, text: &str) {
     let mut n = NOTIFYICONDATAW::default();
     n.cbSize = std::mem::size_of_val(&n) as _;
@@ -624,6 +688,7 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         },
     )?;
     let tray = TrayIconBuilder::new()
+        .with_id("battery")
         .with_icon(icon::draw(
             initial.icon.0,
             initial.icon.1,
@@ -636,8 +701,11 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         .map_err(|e| e.to_string())?;
     let b = bus.clone();
     let tip_target = tooltip.target();
-    TrayIconEvent::set_event_handler(Some(move |e| {
-        tip_target.event(&e);
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        // Sensor icons use native tooltips; only the battery icon feeds the custom one.
+        if crate::sensor_icon::event_target(&e.id().0) == crate::sensor_icon::EventTarget::Battery {
+            tip_target.event(&e);
+        }
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
             button_state: MouseButtonState::Up,
@@ -665,6 +733,13 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         "refresh" => b.post(Msg::Action(Command::Refresh)),
         _ => (),
     }));
+    let mut sensor_trays = SensorTrays::default();
+    if !demo {
+        let b = bus.clone();
+        if let Err(e) = crate::sensors::spawn(move |s| b.post(Msg::Sensors(s))) {
+            eprintln!("Sensor polling thread: {e}");
+        }
+    }
     let mut gui: Option<WindowProcess> = None;
     let mut serial = 0;
     let mut pending = None;
@@ -763,6 +838,18 @@ pub fn run(demo: bool) -> Result<(), AppError> {
             match m {
                 Msg::Quit => break 'pump,
                 Msg::DeviceChanged => svc.device_changed(),
+                Msg::Sensors(snapshot) => {
+                    sensor_trays.snapshot = snapshot;
+                    let prefs = svc.state.lock().unwrap().prefs.sensor_icons.clone();
+                    if let Err(e) = sensor_trays.sync(
+                        &prefs,
+                        tray_view.icon.3,
+                        tray_view.menu.locale,
+                        &tray_view.menu,
+                    ) {
+                        eprintln!("Sensor tray: {e}");
+                    }
+                }
                 Msg::Data => {
                     let s = svc.state.lock().unwrap().clone();
                     // Keep independent projections: a new timestamp may matter to a visible
@@ -778,6 +865,15 @@ pub fn run(demo: bool) -> Result<(), AppError> {
                     }
                     if next.menu != tray_view.menu {
                         tray.set_menu(Some(Box::new(menu(&next.menu))));
+                        sensor_trays.set_menu(&next.menu);
+                    }
+                    if let Err(e) = sensor_trays.sync(
+                        &s.prefs.sensor_icons,
+                        next.icon.3,
+                        next.menu.locale,
+                        &next.menu,
+                    ) {
+                        eprintln!("Sensor tray: {e}");
                     }
                     if next.taskbar != tray_view.taskbar {
                         taskbar.update(next.taskbar.clone());
