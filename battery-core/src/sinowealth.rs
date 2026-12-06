@@ -40,14 +40,21 @@ pub fn endpoints(api: &HidApi) -> Vec<Endpoint> {
             continue;
         }
         // Several FF00 collections exist; only the one declaring feature report 0x05 answers.
-        let Ok(dev) = info.open_device(api) else { continue };
+        let Ok(dev) = info.open_device(api) else {
+            continue;
+        };
         let mut desc = [0u8; 512];
-        let Ok(n) = dev.get_report_descriptor(&mut desc) else { continue };
+        let Ok(n) = dev.get_report_descriptor(&mut desc) else {
+            continue;
+        };
         if declares_feature_report(&desc[..n], REPORT_ID) {
             found.push(Endpoint {
                 pid: info.product_id(),
                 path: info.path().to_owned(),
-                serial: info.serial_number().filter(|s| !s.is_empty()).map(str::to_owned),
+                serial: info
+                    .serial_number()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
             });
         }
     }

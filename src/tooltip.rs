@@ -5,7 +5,8 @@
 //! A small, nonactivating tray tooltip. It lives on the host message-pump thread
 //! and uses GDI only; hovering never starts the GPUI child or touches devices.
 use crate::{
-    device_display::{DeviceIcon, device_icon, icon_accessible_name},
+    device_display::DeviceIcon,
+    device_display::icon_accessible_name,
     model::{State, Theme},
     view::{
         apps_use_dark_theme, locale,
@@ -27,6 +28,7 @@ use windows_sys::Win32::{
 struct Device {
     name: String,
     icon: Option<DeviceIcon>,
+    icon_color: Option<u32>,
     value: String,
     charge: Option<Charge>,
     tone: BatteryTone,
@@ -50,13 +52,13 @@ impl Content {
                     let battery = r.battery.filter(|_| online);
                     Device {
                         name: state
-                            .prefs
-                            .name(&r.device)
+                            .row_name(r)
                             .chars()
                             .take(180)
                             .map(|c| if c.is_control() { ' ' } else { c })
                             .collect(),
-                        icon: device_icon(&r.device),
+                        icon: state.prefs.device_icon(&r.device),
+                        icon_color: state.prefs.device_icon_color(&r.device),
                         value: if !online {
                             label(locale, "tray.offline").into()
                         } else {
@@ -65,12 +67,12 @@ impl Content {
                                 .map_or_else(|| "—".into(), |p| format!("{p}%"))
                         },
                         charge: battery.map(|b| b.charge),
-                        tone: BatteryTone::for_sample(
+                        tone: BatteryTone::for_reading(
                             battery.is_some(),
                             battery.is_some_and(|b| {
                                 matches!(b.charge, Charge::Charging | Charge::Full)
                             }),
-                            battery.map_or(0, |b| b.display),
+                            battery.and_then(|b| b.percentage()),
                         ),
                     }
                 })
@@ -126,6 +128,35 @@ fn charging_without_percentage_is_online_without_a_zero_or_tray_selection() {
     state.rows[0].battery = Reading::new(0, Charge::Discharging, Source::Atk(Provider::Hfd));
     assert_eq!(Content::of(&state).rows[0].value, "0%");
     assert!(state.selected().is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn eightbitdo_raw_status_is_not_presented_as_percentage_or_charging() {
+    use battery_protocol::{Reading, Source};
+    let mut state = State::demo();
+    state.rows.truncate(1);
+    for raw in [0, 67, 255] {
+        state.rows[0].battery = Some(Reading {
+            raw,
+            display: 0,
+            percentage_known: false,
+            charge: Charge::Unknown,
+            source: Source::VendorKeyboard,
+            mv: None,
+        });
+        state.rows[0].error = None;
+        let content = Content::of(&state);
+        assert_eq!(content.rows[0].value, "—");
+        assert_eq!(content.rows[0].charge, Some(Charge::Unknown));
+        assert_eq!(content.rows[0].tone, BatteryTone::Normal);
+        assert!(state.selected().is_none());
+    }
+    state.rows[0].battery = Reading::new(76, Charge::Unknown, Source::VendorKeyboard);
+    assert_eq!(Content::of(&state).rows[0].value, "76%");
+    assert!(state.selected().is_some());
+    state.rows[0].battery = Reading::new(0, Charge::Discharging, Source::VendorKeyboard);
+    assert_eq!(Content::of(&state).rows[0].tone, BatteryTone::Critical);
 }
 
 const ENTER: u32 = WM_APP + 1;
@@ -194,6 +225,23 @@ impl Target {
                 }
                 _ => (),
             }
+        }
+    }
+    /// 在指定锚点矩形悬停时展示原生设备详情浮窗。
+    pub fn enter_rect(self, rect: RECT) {
+        unsafe {
+            SendMessageW(
+                self.0 as HWND,
+                ENTER,
+                pack(rect.left, rect.top) as WPARAM,
+                pack(rect.right, rect.bottom) as LPARAM,
+            );
+        }
+    }
+    /// 立即隐藏原生设备详情浮窗。
+    pub fn hide(self) {
+        unsafe {
+            SendMessageW(self.0 as HWND, HIDE, 0, 0);
         }
     }
 }
@@ -614,7 +662,7 @@ fn paint(hwnd: HWND, dc: HDC) {
                 MoveToEx(dc, label_left, top, std::ptr::null_mut());
                 LineTo(dc, right, top);
             }
-            SetDCPenColor(dc, rgb(skin.dim_rgb()));
+            SetDCPenColor(dc, rgb(row.icon_color.unwrap_or_else(|| skin.dim_rgb())));
             if let Some(icon) = row.icon {
                 draw_device_icon(dc, icon, inset, top + (row_height - glyph) / 2, glyph);
             }
@@ -1090,5 +1138,23 @@ mod tests {
         drop(tooltip);
         assert_eq!(unsafe { IsWindow(hwnd) }, 0);
         assert!(snapshot(hwnd).is_none());
+    }
+
+    #[test]
+    fn custom_icon_and_color_propagate_to_tooltip_content() {
+        let mut state = State::demo();
+        state.prefs.lang = crate::model::Language::En;
+        let id = state.rows[0].device.id.clone();
+        state.prefs.device_appearances.insert(
+            id,
+            crate::model::DeviceAppearance {
+                icon: Some(DeviceIcon::Gamepad),
+                color: Some(0xff5500),
+            },
+        );
+        let content = Content::of(&state);
+        assert_eq!(content.rows[0].icon, Some(DeviceIcon::Gamepad));
+        assert_eq!(content.rows[0].icon_color, Some(0xff5500));
+        assert!(content.accessible_text().contains("(Gamepad)"));
     }
 }

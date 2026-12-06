@@ -11,6 +11,64 @@ pub mod bluetooth;
 pub mod codec;
 pub mod hid;
 mod sinowealth;
+pub mod xinput;
+
+/// Crate-wide result type; errors are user-facing strings.
+pub type Result<T, E = String> = std::result::Result<T, E>;
+
+/// Recognition mode chosen in the GUI. This crate behaves the same in both modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EngineMode {
+    #[default]
+    Normal,
+    Compatible,
+}
+
+impl EngineMode {
+    pub fn naming_policy(self) -> engine::NamingPolicy {
+        match self {
+            Self::Normal => engine::NamingPolicy::Standard,
+            Self::Compatible => engine::NamingPolicy::Compatible,
+        }
+    }
+}
+
+pub mod engine {
+    /// How generic devices are named and drawn.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum NamingPolicy {
+        Standard,
+        Compatible,
+    }
+}
+
+/// Which discovery thread a probe result belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum BusScope {
+    Usb,
+    Bluetooth,
+}
+
+/// Upstream read-only probe variants (none are implemented here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ProbeVariantId {
+    AulaHfdWireless56,
+    RongYuanBle77,
+    SparkLinkV2Wireless,
+}
+
+/// Probe variants enabled for unknown-device probing. Empty: probing is never attempted.
+pub const ENABLED_VARIANTS: &[ProbeVariantId] = &[];
+
+/// The vendor channel an unknown device answered on, remembered for a binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProbedRoute {
+    pub variant: ProbeVariantId,
+    pub vid: u16,
+    pub pid: u16,
+    pub usage_page: u16,
+    pub usage: u16,
+}
 
 /// Logical device class used by the GUI for binding and tray priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -78,6 +136,30 @@ pub enum Source {
     HyperX,
     TurtleBeach,
     Scyrox,
+    Compx,
+    Lamzu,
+    Valkyrie,
+    Hecate,
+    Xctech,
+    DriverCore,
+    Evision,
+    Sonix,
+    Semico,
+    MchoseGlw,
+    AulaSc580,
+    SteelSeries,
+    Corsair,
+    Keychron,
+    ViaKeyboard,
+    Rapoo,
+    Zowie,
+    Xenta,
+    VendorMouse,
+    VendorKeyboard,
+    VendorAudio,
+    Gamepad,
+    AppleMobile,
+    AppleAudio,
 }
 
 /// One battery sample. `raw` is the device value, `display` the value shown to users.
@@ -89,6 +171,9 @@ pub struct Reading {
     pub percentage_known: bool,
     pub charge: Charge,
     pub source: Source,
+    /// Battery voltage in millivolts, when the protocol reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mv: Option<u16>,
 }
 
 fn yes() -> bool {
@@ -104,6 +189,7 @@ impl Reading {
             percentage_known: true,
             charge,
             source,
+            mv: None,
         })
     }
 
@@ -120,31 +206,35 @@ impl Reading {
             percentage_known: false,
             charge: Charge::Charging,
             source,
+            mv: None,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceCategory {
     Mouse,
     Keyboard,
     Headset,
     Gamepad,
+    #[default]
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ConnectionKind {
     Rf24,
     Bluetooth,
     Usb,
+    #[default]
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BatteryCapability {
     Present,
     Absent,
+    #[default]
     Unknown,
 }
 
@@ -156,7 +246,7 @@ pub enum ModelSource {
     ProductString,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DeviceIdentity {
     pub model_key: Option<String>,
     pub category: DeviceCategory,

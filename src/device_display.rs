@@ -5,10 +5,11 @@
 //! Pure presentation decisions shared by native UI surfaces.
 use crate::view::strings::{Locale, label};
 use battery_protocol::{
-    BatteryCapability, ConnectionKind, Descriptor, DeviceCategory, GenericName, Kind,
+    BatteryCapability, ConnectionKind, Descriptor, DeviceCategory, EngineMode, GenericName, Kind,
+    engine::NamingPolicy,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DeviceIcon {
     Mouse,
     Keyboard,
@@ -16,6 +17,72 @@ pub enum DeviceIcon {
     Gamepad,
     Bluetooth,
     Receiver24g,
+}
+
+impl DeviceIcon {
+    /// 软件内置的全部 6 个设备图标（按展示顺序排列）。
+    pub const ALL: [Self; 6] = [
+        Self::Mouse,
+        Self::Keyboard,
+        Self::Headset,
+        Self::Gamepad,
+        Self::Bluetooth,
+        Self::Receiver24g,
+    ];
+
+    /// 返回对应 GPUI 矢量图标资源的路径键。
+    pub fn asset_name(self) -> &'static str {
+        match self {
+            Self::Mouse => "mouse",
+            Self::Keyboard => "keyboard",
+            Self::Headset => "headset",
+            Self::Gamepad => "gamepad",
+            Self::Bluetooth => "bluetooth",
+            Self::Receiver24g => "receiver24g",
+        }
+    }
+}
+
+/// 解析用户输入的 RGB 颜色字符串。
+/// 留空返回 `Ok(None)` 表示恢复默认颜色；支持 `#RRGGBB` / `RRGGBB` 或 `R, G, B` / `R G B` / `rgb(R, G, B)`。
+pub fn parse_rgb_color(input: &str) -> Result<Option<u32>, ()> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let hex_body = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex_body.len() == 6 && hex_body.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return u32::from_str_radix(hex_body, 16).map(Some).map_err(|_| ());
+    }
+    if trimmed.starts_with('#') {
+        return Err(());
+    }
+    let inner = trimmed
+        .strip_prefix("rgb(")
+        .or_else(|| trimmed.strip_prefix("RGB("))
+        .or_else(|| trimmed.strip_prefix("Rgb("))
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(trimmed);
+    let mut channels = inner
+        .split(|c: char| c == ',' || c == '，' || c.is_whitespace())
+        .filter(|part| !part.is_empty());
+    let (Some(r), Some(g), Some(b), None) = (
+        channels.next(),
+        channels.next(),
+        channels.next(),
+        channels.next(),
+    ) else {
+        return Err(());
+    };
+    let r = r.parse::<u8>().map_err(|_| ())?;
+    let g = g.parse::<u8>().map_err(|_| ())?;
+    let b = b.parse::<u8>().map_err(|_| ())?;
+    Ok(Some(((r as u32) << 16) | ((g as u32) << 8) | (b as u32)))
+}
+
+/// 将 24-bit RGB 颜色格式化为 `#RRGGBB`。
+pub fn format_rgb_color(rgb: u32) -> String {
+    format!("#{:06X}", rgb & 0x00ff_ffff)
 }
 
 pub fn is_hyperx(device: &Descriptor, source: Option<battery_protocol::Source>) -> bool {
@@ -68,7 +135,56 @@ pub fn is_scyrox(device: &Descriptor, source: Option<battery_protocol::Source>) 
     confirmed_model || scyrox_receiver || own_vid_sample
 }
 
+pub fn is_lamzu(device: &Descriptor) -> bool {
+    let catalog_model = device.identity.as_ref().is_some_and(|identity| {
+        identity.model_source == Some(battery_protocol::ModelSource::CatalogRule)
+            && identity
+                .model_key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("lamzu:"))
+    });
+    catalog_model
+        || matches!(
+            &device.generic_name,
+            Some(GenericName::Receiver24g { brand: Some(brand), .. }) if brand == "LAMZU"
+        )
+}
+
+/// 仅凭既有 ARDOR Fury 精确端点或已确认目录 `ardor:` 模型键显示 Ardor 徽章，
+/// 严禁凭共享方案商 VID（如 `3554`）推断品牌。
+pub fn is_ardor(device: &Descriptor) -> bool {
+    let fury = device.kind == Kind::Mouse && device.id.starts_with("hid:1d57:fa60:");
+    let catalog_model = device.identity.as_ref().is_some_and(|identity| {
+        identity.model_source == Some(battery_protocol::ModelSource::CatalogRule)
+            && identity
+                .model_key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("ardor:"))
+    });
+    fury || catalog_model
+}
+
+/// 计算主面板电量进度条宽度比例（0.0..=1.0），避免原样透传超过 100 的原始电量字节时撑破卡片。
+pub fn battery_meter_fraction(show_percent: bool, pct: u8) -> f32 {
+    if show_percent {
+        f32::from(pct.min(100)) / 100.
+    } else {
+        0.
+    }
+}
+
+/// 默认沿用标准设备图标策略；兼容模式请使用 `device_icon_in_mode`。
+#[cfg(test)]
 pub fn device_icon(device: &Descriptor) -> Option<DeviceIcon> {
+    device_icon_with_policy(device, NamingPolicy::Standard)
+}
+
+/// 普通模式保持原有接收器图标，兼容模式优先显示通用设备品类。
+pub fn device_icon_in_mode(device: &Descriptor, mode: EngineMode) -> Option<DeviceIcon> {
+    device_icon_with_policy(device, mode.naming_policy())
+}
+
+fn device_icon_with_policy(device: &Descriptor, policy: NamingPolicy) -> Option<DeviceIcon> {
     let Some(identity) = &device.identity else {
         return Some(match device.kind {
             Kind::Mouse => DeviceIcon::Mouse,
@@ -81,7 +197,12 @@ pub fn device_icon(device: &Descriptor) -> Option<DeviceIcon> {
     if identity.battery == BatteryCapability::Absent {
         return None;
     }
-    if identity.model_key.is_some()
+    if (identity.model_key.is_some()
+        || (policy == NamingPolicy::Compatible
+            && matches!(
+                device.generic_name,
+                Some(GenericName::UnknownDevice | GenericName::Receiver24g { brand: None, .. })
+            )))
         && let Some(icon) = category_icon(identity.category)
     {
         return Some(icon);
@@ -103,6 +224,17 @@ fn category_icon(category: DeviceCategory) -> Option<DeviceIcon> {
         DeviceCategory::Gamepad => Some(DeviceIcon::Gamepad),
         DeviceCategory::Unknown => None,
     }
+}
+
+/// Describe the selected transport, independently of charging state.
+pub fn connection_label(device: &Descriptor, locale: Locale) -> Option<&'static str> {
+    let key = match device.identity.as_ref()?.connection {
+        ConnectionKind::Usb => "device.connection.usb",
+        ConnectionKind::Rf24 => "device.connection.rf24",
+        ConnectionKind::Bluetooth => "device.connection.bluetooth",
+        ConnectionKind::Unknown => return None,
+    };
+    Some(label(locale, key))
 }
 
 /// Localize only a generic name explicitly marked by the identity resolver.
@@ -167,6 +299,113 @@ pub fn icon_accessible_name(locale: Locale, icon: DeviceIcon) -> &'static str {
 mod tests {
     use super::*;
     use battery_protocol::{DeviceIdentity, ModelSource};
+
+    #[test]
+    fn recognition_modes_keep_exact_names_icons_and_badges() {
+        let cases = [
+            (
+                "Logitech G Pro X Superlight",
+                "legacy:046d:c547",
+                DeviceCategory::Mouse,
+                DeviceIcon::Mouse,
+                (false, false, false),
+            ),
+            (
+                "Razer Viper V3 Pro",
+                "legacy:1532:00c0",
+                DeviceCategory::Mouse,
+                DeviceIcon::Mouse,
+                (false, false, false),
+            ),
+            (
+                "ROG Harpe Ace",
+                "legacy:0b05:1ac6",
+                DeviceCategory::Mouse,
+                DeviceIcon::Mouse,
+                (false, false, false),
+            ),
+            (
+                "ROG Azoth X Wireless",
+                "legacy:0b05:1c25",
+                DeviceCategory::Keyboard,
+                DeviceIcon::Keyboard,
+                (false, false, false),
+            ),
+            (
+                "HyperX Cloud II",
+                "legacy:03f0:06be",
+                DeviceCategory::Headset,
+                DeviceIcon::Headset,
+                (true, false, false),
+            ),
+            (
+                "Turtle Beach Stealth",
+                "legacy:10f5:2256",
+                DeviceCategory::Headset,
+                DeviceIcon::Headset,
+                (false, true, false),
+            ),
+            (
+                "Scyrox V8S",
+                "scyrox:395a:000d",
+                DeviceCategory::Mouse,
+                DeviceIcon::Mouse,
+                (false, false, true),
+            ),
+            (
+                "AULA F87 Pro V2",
+                "aula_f87_pro_v2_z",
+                DeviceCategory::Keyboard,
+                DeviceIcon::Keyboard,
+                (false, false, false),
+            ),
+        ];
+        for (name, key, category, icon, badges) in cases {
+            let mut d = descriptor(
+                category,
+                ConnectionKind::Rf24,
+                BatteryCapability::Present,
+                Some(key),
+            );
+            d.name = name.into();
+            for mode in [EngineMode::Normal, EngineMode::Compatible] {
+                assert_eq!(display_name(&d, Locale::Zh), name);
+                assert_eq!(device_icon_in_mode(&d, mode), Some(icon));
+                assert_eq!(
+                    (
+                        is_hyperx(&d, None),
+                        is_turtle_beach(&d, None),
+                        is_scyrox(&d, None)
+                    ),
+                    badges
+                );
+            }
+        }
+
+        let mut d = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Rf24,
+            BatteryCapability::Present,
+            None,
+        );
+        d.generic_name = Some(GenericName::Receiver24g {
+            brand: None,
+            channel: None,
+        });
+        assert_eq!(
+            device_icon_in_mode(&d, EngineMode::Normal),
+            Some(DeviceIcon::Receiver24g)
+        );
+        assert_eq!(
+            device_icon_in_mode(&d, EngineMode::Compatible),
+            Some(DeviceIcon::Mouse)
+        );
+        d.identity.as_mut().unwrap().category = DeviceCategory::Unknown;
+        assert_eq!(
+            device_icon_in_mode(&d, EngineMode::Compatible),
+            Some(DeviceIcon::Receiver24g)
+        );
+    }
 
     #[test]
     fn hyperx_badge_uses_confirmed_model_before_first_sample_not_vendor_alone() {
@@ -268,6 +507,44 @@ mod tests {
             );
             d.id = shared_id.into();
             assert!(!is_scyrox(&d, Some(battery_protocol::Source::Scyrox)));
+        }
+    }
+
+    #[test]
+    fn lamzu_badge_is_available_before_first_sample_and_excludes_probed_mice() {
+        let mut d = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Usb,
+            BatteryCapability::Present,
+            Some("lamzu:373e:001c"),
+        );
+        d.id = "hid:373e:001c:Mouse:usb".into();
+        assert!(is_lamzu(&d));
+
+        d = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Rf24,
+            BatteryCapability::Present,
+            None,
+        );
+        d.id = "hid:37b0:0048:Mouse:receiver".into();
+        d.generic_name = Some(GenericName::Receiver24g {
+            brand: Some("LAMZU".into()),
+            channel: Some(DeviceCategory::Mouse),
+        });
+        assert!(is_lamzu(&d));
+
+        for vid in ["373e", "37b0"] {
+            d.id = format!("hid:{vid}:ee09:Mouse:probed");
+            d.generic_name = Some(GenericName::Receiver24g {
+                brand: None,
+                channel: Some(DeviceCategory::Mouse),
+            });
+            assert!(!is_lamzu(&d));
+            assert_eq!(
+                device_icon_in_mode(&d, EngineMode::Compatible),
+                Some(DeviceIcon::Mouse)
+            );
         }
     }
 
@@ -390,5 +667,96 @@ mod tests {
             display_name(&device, Locale::Ru),
             "MCHOSE Приёмник 2,4 ГГц (Канал клавиатуры)"
         );
+    }
+
+    #[test]
+    fn connection_labels_follow_transport_and_leave_unknown_unlabelled() {
+        for (connection, expected) in [
+            (ConnectionKind::Usb, Some("USB 有线")),
+            (ConnectionKind::Rf24, Some("2.4 GHz 无线")),
+            (ConnectionKind::Bluetooth, Some("蓝牙")),
+            (ConnectionKind::Unknown, None),
+        ] {
+            let device = descriptor(
+                DeviceCategory::Mouse,
+                connection,
+                BatteryCapability::Present,
+                None,
+            );
+            assert_eq!(connection_label(&device, Locale::Zh), expected);
+            if expected.is_some() {
+                for locale in [Locale::En, Locale::Ru] {
+                    assert!(connection_label(&device, locale).is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rgb_color_parsing_and_formatting_cover_valid_and_invalid_inputs() {
+        assert_eq!(parse_rgb_color(""), Ok(None));
+        assert_eq!(parse_rgb_color("   "), Ok(None));
+        assert_eq!(parse_rgb_color("#3b82f6"), Ok(Some(0x3b82f6)));
+        assert_eq!(parse_rgb_color("00FF7F"), Ok(Some(0x00ff7f)));
+        assert_eq!(parse_rgb_color("59, 130, 246"), Ok(Some(0x3b82f6)));
+        assert_eq!(parse_rgb_color("59，130，246"), Ok(Some(0x3b82f6)));
+        assert_eq!(parse_rgb_color("59 130 246"), Ok(Some(0x3b82f6)));
+        assert_eq!(parse_rgb_color("rgb(255, 0, 128)"), Ok(Some(0xff0080)));
+        assert_eq!(parse_rgb_color("RGB(0, 0, 0)"), Ok(Some(0x000000)));
+        assert_eq!(format_rgb_color(0x3b82f6), "#3B82F6");
+        assert_eq!(format_rgb_color(0xff123456), "#123456");
+
+        for bad in [
+            "#fff",
+            "fff",
+            "#12345g",
+            "256, 0, 0",
+            "-1, 0, 0",
+            "10, 20",
+            "10, 20, 30, 40",
+            "not-a-color",
+        ] {
+            assert!(parse_rgb_color(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn ardor_badge_matches_confirmed_models_without_generalizing_shared_vid() {
+        let mut rukh = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Rf24,
+            BatteryCapability::Present,
+            Some("ardor:3554:f53e"),
+        );
+        rukh.id = "hid:3554:f53e:Mouse:container:1".into();
+        assert!(is_ardor(&rukh));
+
+        let mut fury = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Rf24,
+            BatteryCapability::Present,
+            None,
+        );
+        fury.id = "hid:1d57:fa60:Mouse:container:2".into();
+        assert!(is_ardor(&fury));
+
+        let mut shared_vid = descriptor(
+            DeviceCategory::Mouse,
+            ConnectionKind::Rf24,
+            BatteryCapability::Present,
+            None,
+        );
+        shared_vid.id = "hid:3554:f53f:Mouse:container:3".into();
+        assert!(!is_ardor(&shared_vid));
+    }
+
+    #[test]
+    fn battery_meter_fraction_clamps_raw_values_above_100() {
+        assert_eq!(battery_meter_fraction(false, 80), 0.0);
+        assert_eq!(battery_meter_fraction(true, 0), 0.0);
+        assert_eq!(battery_meter_fraction(true, 75), 0.75);
+        assert_eq!(battery_meter_fraction(true, 100), 1.0);
+        assert_eq!(battery_meter_fraction(true, 101), 1.0);
+        assert_eq!(battery_meter_fraction(true, 255), 1.0);
     }
 }

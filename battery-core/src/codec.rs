@@ -10,7 +10,11 @@ pub fn hidpp_reading(feature: u16, data: &[u8]) -> Option<Reading> {
     let level = *data.first()?;
     let flags = data.get(2).copied().unwrap_or(0);
     let charge = if flags & 0x80 != 0 {
-        if flags & 0x01 != 0 { Charge::Full } else { Charge::Charging }
+        if flags & 0x01 != 0 {
+            Charge::Full
+        } else {
+            Charge::Charging
+        }
     } else {
         Charge::Discharging
     };
@@ -47,7 +51,10 @@ mod tests {
     #[test]
     fn wireless_level_is_discharging() {
         let r = sinowealth_status(&[5, 0x90, 0x11, 0x4C, 0, 0, 0, 0]).unwrap();
-        assert_eq!((r.raw, r.charge, r.percentage_known), (76, Charge::Discharging, true));
+        assert_eq!(
+            (r.raw, r.charge, r.percentage_known),
+            (76, Charge::Discharging, true)
+        );
     }
 
     #[test]
