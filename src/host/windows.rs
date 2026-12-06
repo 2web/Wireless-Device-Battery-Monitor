@@ -470,62 +470,100 @@ fn menu(key: &MenuKey) -> Menu {
 /// What a sensor icon currently shows; redraw only when it changes.
 type SensorKey = (String, crate::sensors::Tone, String, icon::Appearance);
 
-/// The up to four CPU/GPU sensor icons, each its own tray entry.
-#[derive(Default)]
+/// One sensor tray icon: created hidden at startup, then only shown, hidden
+/// and redrawn, so its Windows icon id (and the user's pinning) stays stable.
+struct SensorSlot {
+    tray: tray_icon::TrayIcon,
+    drawn: Option<SensorKey>,
+    visible: bool,
+}
+
+/// The four CPU/GPU sensor icons, each its own tray entry, in `sensors::ALL` order.
 struct SensorTrays {
-    icons: [Option<(tray_icon::TrayIcon, SensorKey)>; 4],
+    slots: Vec<SensorSlot>,
     snapshot: crate::sensors::Snapshot,
 }
 
 impl SensorTrays {
-    fn sync(
-        &mut self,
-        prefs: &SensorIcons,
-        a: icon::Appearance,
-        locale: Locale,
-        menu_key: &MenuKey,
-    ) -> Result<(), String> {
+    /// Build right after the battery icon, so the ids are always battery+1..+4.
+    fn new(a: icon::Appearance, menu_key: &MenuKey) -> Self {
         use crate::{sensor_icon, sensors};
-        let want = sensor_icon::wanted(&self.snapshot, prefs);
-        for (i, m) in sensors::ALL.into_iter().enumerate() {
-            let (true, Some(s)) = (want[i], self.snapshot[i]) else {
-                self.icons[i] = None;
-                continue;
-            };
-            let key: SensorKey = (
-                sensors::icon_text(s.value),
-                sensors::tone(s.value),
-                sensors::tooltip(m, s, locale),
-                a,
-            );
-            let draw = |k: &SensorKey| sensor_icon::draw(&k.0, m, k.1, k.3);
-            match &mut self.icons[i] {
-                Some((_, old)) if *old == key => {}
-                Some((tray, old)) => {
-                    tray.set_icon(Some(draw(&key)?))
-                        .map_err(|e| e.to_string())?;
-                    tray.set_tooltip(Some(&key.2)).map_err(|e| e.to_string())?;
-                    *old = key;
-                }
-                slot @ None => {
-                    let tray = TrayIconBuilder::new()
-                        .with_id(sensor_icon::tray_id(m))
-                        .with_icon(draw(&key)?)
-                        .with_tooltip(&key.2)
-                        .with_menu(Box::new(menu(menu_key)))
-                        .with_menu_on_left_click(false)
-                        .build()
-                        .map_err(|e| e.to_string())?;
-                    *slot = Some((tray, key));
+        let mut slots = Vec::new();
+        for m in sensors::ALL {
+            let built = sensor_icon::draw("", m, sensors::Tone::Normal, a).and_then(|img| {
+                let tray = TrayIconBuilder::new()
+                    .with_id(sensor_icon::tray_id(m))
+                    .with_icon(img)
+                    .with_menu(Box::new(menu(menu_key)))
+                    .with_menu_on_left_click(false)
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                tray.set_visible(false).map_err(|e| e.to_string())?;
+                Ok(tray)
+            });
+            match built {
+                Ok(tray) => slots.push(SensorSlot {
+                    tray,
+                    drawn: None,
+                    visible: false,
+                }),
+                Err(e) => {
+                    eprintln!("Sensor tray {}: {e}", crate::sensor_icon::tray_id(m));
+                    break;
                 }
             }
         }
-        Ok(())
+        Self {
+            slots,
+            snapshot: Default::default(),
+        }
+    }
+
+    fn sync(&mut self, prefs: &SensorIcons, a: icon::Appearance, locale: Locale) {
+        use crate::sensor_icon::{self, SlotChange};
+        use crate::sensors;
+        let want = sensor_icon::wanted(&self.snapshot, prefs);
+        for ((i, m), slot) in sensors::ALL.into_iter().enumerate().zip(&mut self.slots) {
+            let next: Option<SensorKey> = self.snapshot[i].filter(|_| want[i]).map(|s| {
+                (
+                    sensors::icon_text(s.value),
+                    sensors::tone(s.value),
+                    sensors::tooltip(m, s, locale),
+                    a,
+                )
+            });
+            let change = sensor_icon::slot_change(slot.drawn.as_ref(), slot.visible, next.as_ref());
+            let redraw = matches!(
+                change,
+                SlotChange::Redraw | SlotChange::Show { redraw: true }
+            );
+            let result = (|| -> Result<(), String> {
+                if redraw && let Some(k) = &next {
+                    let img = sensor_icon::draw(&k.0, m, k.1, k.3)?;
+                    slot.tray.set_icon(Some(img)).map_err(|e| e.to_string())?;
+                    slot.tray
+                        .set_tooltip(Some(&k.2))
+                        .map_err(|e| e.to_string())?;
+                    slot.drawn = next.clone();
+                }
+                match change {
+                    SlotChange::Hide => slot.tray.set_visible(false),
+                    SlotChange::Show { .. } => slot.tray.set_visible(true),
+                    _ => Ok(()),
+                }
+                .map_err(|e| e.to_string())?;
+                slot.visible = next.is_some();
+                Ok(())
+            })();
+            if let Err(e) = result {
+                eprintln!("Sensor tray {}: {e}", crate::sensor_icon::tray_id(m));
+            }
+        }
     }
 
     fn set_menu(&self, menu_key: &MenuKey) {
-        for (tray, _) in self.icons.iter().flatten() {
-            tray.set_menu(Some(Box::new(menu(menu_key))));
+        for slot in &self.slots {
+            slot.tray.set_menu(Some(Box::new(menu(menu_key))));
         }
     }
 }
@@ -699,6 +737,7 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         .with_menu_on_left_click(false)
         .build()
         .map_err(|e| e.to_string())?;
+    let mut sensor_trays = SensorTrays::new(initial.icon.3, &initial.menu);
     let b = bus.clone();
     let tip_target = tooltip.target();
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
@@ -733,7 +772,6 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         "refresh" => b.post(Msg::Action(Command::Refresh)),
         _ => (),
     }));
-    let mut sensor_trays = SensorTrays::default();
     if !demo {
         let b = bus.clone();
         if let Err(e) = crate::sensors::spawn(move |s| b.post(Msg::Sensors(s))) {
@@ -841,14 +879,7 @@ pub fn run(demo: bool) -> Result<(), AppError> {
                 Msg::Sensors(snapshot) => {
                     sensor_trays.snapshot = snapshot;
                     let prefs = svc.state.lock().unwrap().prefs.sensor_icons.clone();
-                    if let Err(e) = sensor_trays.sync(
-                        &prefs,
-                        tray_view.icon.3,
-                        tray_view.menu.locale,
-                        &tray_view.menu,
-                    ) {
-                        eprintln!("Sensor tray: {e}");
-                    }
+                    sensor_trays.sync(&prefs, tray_view.icon.3, tray_view.menu.locale);
                 }
                 Msg::Data => {
                     let s = svc.state.lock().unwrap().clone();
@@ -867,14 +898,7 @@ pub fn run(demo: bool) -> Result<(), AppError> {
                         tray.set_menu(Some(Box::new(menu(&next.menu))));
                         sensor_trays.set_menu(&next.menu);
                     }
-                    if let Err(e) = sensor_trays.sync(
-                        &s.prefs.sensor_icons,
-                        next.icon.3,
-                        next.menu.locale,
-                        &next.menu,
-                    ) {
-                        eprintln!("Sensor tray: {e}");
-                    }
+                    sensor_trays.sync(&s.prefs.sensor_icons, next.icon.3, next.menu.locale);
                     if next.taskbar != tray_view.taskbar {
                         taskbar.update(next.taskbar.clone());
                     }

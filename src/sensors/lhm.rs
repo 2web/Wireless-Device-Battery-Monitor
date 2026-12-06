@@ -12,7 +12,7 @@ use windows::{
         Variant::VARIANT,
         Wmi::{
             IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-            WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
+            WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_S_TIMEDOUT, WbemLocator,
         },
     },
     core::{BSTR, HSTRING, PCWSTR},
@@ -29,6 +29,13 @@ pub struct LhmSensor {
 const CPU: [&str; 2] = ["/intelcpu/", "/amdcpu/"];
 const GPU: [&str; 2] = ["/gpu-nvidia/", "/gpu-amd/"];
 const BOARD: &str = "/lpc/";
+
+/// Hardware part of a sensor identifier: "/gpu-nvidia/0/temperature/0" → "/gpu-nvidia/0/".
+fn hardware(identifier: &str) -> Option<&str> {
+    let mut slashes = identifier.match_indices('/').map(|(i, _)| i);
+    let end = slashes.nth(2)?;
+    Some(&identifier[..=end])
+}
 
 fn under(s: &LhmSensor, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|p| s.identifier.starts_with(p))
@@ -56,15 +63,31 @@ pub fn map_sensors(sensors: &[LhmSensor]) -> [Option<Value>; 4] {
         .find(|s| s.name.contains("Package"))
         .map(|s| s.value)
         .or_else(|| hottest(&mut temps(&CPU)));
-    let gpu_temp = temps(&GPU)
+    // One GPU for both values: the first NVIDIA, else AMD, hardware with a
+    // temperature ("/gpu-nvidia/0/"); AMD APUs list their iGPU as /gpu-amd/ too.
+    let gpu_hw: Option<&str> = GPU.iter().find_map(|vendor| {
+        temps(&GPU)
+            .find(|s| s.identifier.starts_with(vendor))
+            .and_then(|s| hardware(&s.identifier))
+    });
+    let gpu_scope: [&str; 1] = [gpu_hw.unwrap_or("/none/")];
+    let gpu_temps = || {
+        sensors
+            .iter()
+            .filter(|s| s.sensor_type == "Temperature" && under(s, &gpu_scope) && s.value > 0.0)
+    };
+    let gpu_temp = gpu_temps()
         .find(|s| s.name == "GPU Core")
         .map(|s| s.value)
-        .or_else(|| hottest(&mut temps(&GPU)));
+        .or_else(|| hottest(&mut gpu_temps()));
     let cpu_fan = fans(&[BOARD])
         .find(|s| s.name.to_ascii_uppercase().contains("CPU"))
         .or_else(|| fans(&[BOARD]).find(|s| s.value > 0.0))
         .map(|s| s.value);
-    let gpu_fan = fans(&GPU).next().map(|s| s.value);
+    let gpu_fan = sensors
+        .iter()
+        .find(|s| s.sensor_type == "Fan" && under(s, &gpu_scope))
+        .map(|s| s.value);
 
     [
         cpu_temp.map(Value::Celsius),
@@ -73,6 +96,8 @@ pub fn map_sensors(sensors: &[LhmSensor]) -> [Option<Value>; 4] {
         gpu_fan.map(|v| Value::Rpm(v.round() as u32)),
     ]
 }
+
+const READ_TIMEOUT_MS: i32 = 1000;
 
 /// WMI connection to LHM. Create and use it on one thread.
 pub struct Lhm {
@@ -131,7 +156,12 @@ impl Lhm {
             loop {
                 let mut row: [Option<IWbemClassObject>; 1] = [None];
                 let mut returned = 0;
-                if rows.Next(WBEM_INFINITE, &mut row, &mut returned).is_err() || returned == 0 {
+                // A hung provider must not stall the polling thread: give up and reconnect later.
+                let hr = rows.Next(READ_TIMEOUT_MS, &mut row, &mut returned);
+                if hr.0 == WBEM_S_TIMEDOUT.0 {
+                    return None;
+                }
+                if hr.is_err() || returned == 0 {
                     break;
                 }
                 let Some(obj) = row[0].take() else { break };
@@ -266,6 +296,23 @@ mod tests {
             s("/lpc/nct6798d/fan/1", "Fan #2", "Fan", 850.0),
         ]);
         assert_eq!(unnamed[CPU_FAN], Some(Value::Rpm(850)));
+    }
+
+    #[test]
+    fn discrete_nvidia_wins_over_amd_igpu_and_fan_comes_from_the_same_gpu() {
+        let v = map_sensors(&[
+            s("/gpu-amd/0/temperature/0", "GPU Core", "Temperature", 48.0),
+            s("/gpu-amd/0/fan/0", "GPU Fan", "Fan", 0.0),
+            s(
+                "/gpu-nvidia/0/temperature/0",
+                "GPU Core",
+                "Temperature",
+                63.0,
+            ),
+            s("/gpu-nvidia/0/fan/0", "GPU Fan", "Fan", 2100.0),
+        ]);
+        assert_eq!(v[GPU_TEMP], Some(Value::Celsius(63.0)));
+        assert_eq!(v[GPU_FAN], Some(Value::Rpm(2100)));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! CPU/GPU temperature and fan sensors shown as separate tray icons (Windows).
 //! The value types and formatting here are platform independent; the sources
 //! and the polling thread are Windows only.
+// Only `Metric` (used by Prefs) is reachable outside Windows.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 #[cfg(windows)]
 pub mod asus;

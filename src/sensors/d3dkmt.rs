@@ -108,7 +108,21 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
 
-/// Every adapter whose performance data can be read.
+/// One adapter's reading. A failed perf query (a powered-down dGPU may refuse
+/// it) reads as 0, which the tracker shows as asleep for a known adapter.
+fn reading(luid: u64, flags: u32, perf: Option<[u8; 64]>) -> AdapterReading {
+    // D3DKMT_ADAPTER_PERFDATA: FanRPM at 48, Temperature (tenths of °C) at 56.
+    let (temp_dc, fan_rpm) = perf.map_or((0, 0), |p| (u32_at(&p, 56), u32_at(&p, 48)));
+    AdapterReading {
+        luid,
+        software: flags & SOFTWARE_DEVICE != 0,
+        hybrid_discrete: flags & HYBRID_DISCRETE != 0,
+        temp_dc,
+        fan_rpm,
+    }
+}
+
+/// Every enumerated adapter.
 pub fn enumerate() -> Vec<AdapterReading> {
     let mut e = EnumAdapters2 {
         num_adapters: 0,
@@ -126,16 +140,9 @@ pub fn enumerate() -> Vec<AdapterReading> {
     let mut out = Vec::new();
     for info in &infos {
         let flags = query::<4>(info.h_adapter, KMTQAITYPE_ADAPTERTYPE).map_or(0, |b| u32_at(&b, 0));
-        // D3DKMT_ADAPTER_PERFDATA: FanRPM at 48, Temperature (tenths of °C) at 56.
-        if let Some(perf) = query::<64>(info.h_adapter, KMTQAITYPE_ADAPTERPERFDATA) {
-            out.push(AdapterReading {
-                luid: (info.luid_high as u32 as u64) << 32 | info.luid_low as u64,
-                software: flags & SOFTWARE_DEVICE != 0,
-                hybrid_discrete: flags & HYBRID_DISCRETE != 0,
-                temp_dc: u32_at(&perf, 56),
-                fan_rpm: u32_at(&perf, 48),
-            });
-        }
+        let luid = (info.luid_high as u32 as u64) << 32 | info.luid_low as u64;
+        let perf = query::<64>(info.h_adapter, KMTQAITYPE_ADAPTERPERFDATA);
+        out.push(reading(luid, flags, perf));
         unsafe {
             D3DKMTCloseAdapter(&CloseAdapter {
                 h_adapter: info.h_adapter,
@@ -216,6 +223,17 @@ mod tests {
         let mut t = GpuTracker::default();
         assert_eq!(t.update(&[gpu(1, 450, 1500)]).1, Some(Value::Rpm(1500)));
         assert_eq!(t.update(&[gpu(1, 440, 0)]).1, Some(Value::Rpm(0)));
+    }
+
+    #[test]
+    fn failed_perf_query_on_a_known_dgpu_reads_as_asleep() {
+        let mut t = GpuTracker::default();
+        let mut perf = [0u8; 64];
+        perf[56..60].copy_from_slice(&600u32.to_le_bytes());
+        let awake = reading(2, HYBRID_DISCRETE, Some(perf));
+        assert_eq!(t.update(&[awake]).0, Some(Value::Celsius(60.0)));
+        let failed = reading(2, HYBRID_DISCRETE, None);
+        assert_eq!(t.update(&[failed]), (Some(Value::Asleep), None));
     }
 
     /// Prints live values; run with `--ignored --nocapture`.

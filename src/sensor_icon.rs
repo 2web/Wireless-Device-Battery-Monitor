@@ -48,6 +48,35 @@ pub fn event_target(id: &str) -> EventTarget {
     }
 }
 
+/// What to do with one sensor tray slot. Slots are created once, in fixed order,
+/// and only hidden/shown afterwards: Windows remembers "show on taskbar" per
+/// icon id, and tray-icon hands out ids in creation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotChange {
+    Nothing,
+    Hide,
+    Redraw,
+    Show { redraw: bool },
+}
+
+/// `drawn`: what the slot's bitmap shows; `visible`: whether it is shown;
+/// `next`: what it should show, `None` to hide it.
+pub fn slot_change<K: PartialEq>(drawn: Option<K>, visible: bool, next: Option<K>) -> SlotChange {
+    let Some(next) = next else {
+        return if visible {
+            SlotChange::Hide
+        } else {
+            SlotChange::Nothing
+        };
+    };
+    let redraw = drawn.as_ref() != Some(&next);
+    match (visible, redraw) {
+        (true, false) => SlotChange::Nothing,
+        (true, true) => SlotChange::Redraw,
+        (false, redraw) => SlotChange::Show { redraw },
+    }
+}
+
 /// Icons to show: a value exists and the user did not switch the metric off.
 pub fn wanted(snap: &Snapshot, prefs: &SensorIcons) -> [bool; 4] {
     ALL.map(|m| snap[m as usize].is_some() && prefs.enabled(m))
@@ -59,6 +88,10 @@ fn text_coverage(text: &str, size: u32, height: u32) -> Vec<u8> {
     let n = (size * size) as usize;
     let mut coverage = vec![0u8; n];
     let wide: Vec<u16> = text.encode_utf16().collect();
+    // GDI text calls crash on an empty (dangling-pointer) string.
+    if wide.is_empty() {
+        return coverage;
+    }
     let face: Vec<u16> = "Segoe UI Semibold".encode_utf16().chain([0]).collect();
     unsafe {
         let dc = CreateCompatibleDC(std::ptr::null_mut());
@@ -316,6 +349,34 @@ mod tests {
             after <= before + 5,
             "GDI objects grew from {before} to {after}"
         );
+    }
+
+    #[test]
+    fn empty_placeholder_renders_only_the_bar() {
+        let size = 32;
+        let buf = rgba("", Metric::CpuTemp, Tone::Normal, true, size);
+        assert!(
+            (0..size - bar_height(size)).all(|y| (0..size).all(|x| px(&buf, size, x, y)[3] == 0))
+        );
+    }
+
+    #[test]
+    fn switching_a_metric_off_hides_its_icon_instead_of_dropping_it() {
+        use SlotChange::*;
+        let shown = Some("94°");
+        assert_eq!(slot_change(shown, true, None), Hide);
+        assert_eq!(slot_change(shown, false, None), Nothing);
+        assert_eq!(
+            slot_change(shown, false, Some("94°")),
+            Show { redraw: false }
+        );
+        assert_eq!(
+            slot_change(shown, false, Some("95°")),
+            Show { redraw: true }
+        );
+        assert_eq!(slot_change(shown, true, Some("94°")), Nothing);
+        assert_eq!(slot_change(shown, true, Some("95°")), Redraw);
+        assert_eq!(slot_change(None, false, Some("95°")), Show { redraw: true });
     }
 
     #[test]
