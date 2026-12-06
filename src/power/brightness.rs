@@ -17,7 +17,8 @@ use windows::{
     core::{BSTR, HSTRING, PCWSTR},
 };
 
-fn connect() -> Result<IWbemServices, String> {
+/// `root\wmi` services for the calling thread (also used by `hotkey`).
+pub(super) fn connect() -> Result<IWbemServices, String> {
     unsafe {
         // Already initialised on this thread is fine.
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -69,7 +70,7 @@ fn first(services: &IWbemServices, class: &str) -> Option<IWbemClassObject> {
     }
 }
 
-fn get(obj: &IWbemClassObject, name: &str) -> Option<VARIANT> {
+pub(super) fn get(obj: &IWbemClassObject, name: &str) -> Option<VARIANT> {
     let name = HSTRING::from(name);
     let mut v = VARIANT::default();
     unsafe { obj.Get(PCWSTR(name.as_ptr()), 0, &mut v, None, None) }.ok()?;

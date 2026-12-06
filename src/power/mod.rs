@@ -13,6 +13,8 @@ pub mod brightness;
 #[cfg(windows)]
 pub mod gpu_users;
 #[cfg(windows)]
+pub mod hotkey;
+#[cfg(windows)]
 pub mod windows_levers;
 #[cfg(windows)]
 pub mod worker;
