@@ -4,6 +4,8 @@
 
 #[cfg(windows)]
 pub mod asus;
+#[cfg(windows)]
+pub mod thermal_zone;
 
 use crate::view::strings::{Locale, label};
 use serde::{Deserialize, Serialize};
