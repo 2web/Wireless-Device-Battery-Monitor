@@ -3,6 +3,7 @@
 // See LICENSE in the repository root for the full terms.
 
 use crate::{model::Notice, update::Failure};
+use battery_protocol::Kind;
 use battery_protocol::hid::DiscoveryWarning;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,16 @@ pub enum Locale {
 }
 
 impl Locale {
+    #[cfg_attr(all(windows, not(test)), allow(dead_code))]
+    pub fn from_locale_tag(tag: &str) -> Self {
+        let tag = tag.trim().to_ascii_lowercase();
+        match tag.split(['-', '_']).next() {
+            Some("zh") => Self::Zh,
+            Some("ru") => Self::Ru,
+            _ => Self::En,
+        }
+    }
+
     pub fn from_windows_language(id: u16) -> Self {
         match id & 0x3ff {
             4 => Self::Zh,
@@ -40,10 +51,6 @@ pub fn notice(locale: Locale, notice: &Notice) -> String {
         Notice::SettingsSaveFailed => "toast.saving_failed",
         Notice::KeyboardReconnected => "toast.keyboard_reconnected",
         Notice::KeyboardReconnectFailed => "toast.keyboard_reconnect_failed",
-        Notice::PreferencesImported(pending) => {
-            return label(locale, "toast.preferences_imported")
-                .replace("{pending}", &pending.to_string());
-        }
         Notice::PreviewHardwareUnavailable => "toast.preview_hardware_unavailable",
         Notice::AutostartStatusFailed => "toast.autostart_status_failed",
         Notice::UpdateFailed(failure) => return update_failure(locale, *failure).into(),
@@ -51,6 +58,22 @@ pub fn notice(locale: Locale, notice: &Notice) -> String {
         Notice::OperationFailed => "toast.op_failed",
     };
     label(locale, key).into()
+}
+
+pub fn device_request_failure(locale: Locale, kind: Kind, binding: bool, error: &str) -> String {
+    let key = if binding {
+        "device.add_failed"
+    } else if kind == Kind::Keyboard {
+        "toast.hid_scan_failed"
+    } else {
+        "toast.bluetooth_scan_failed"
+    };
+    let head = label(locale, key);
+    if error.trim().is_empty() {
+        head.into()
+    } else {
+        format!("{head}\n{error}")
+    }
 }
 
 fn discovery_warning(locale: Locale, warning: DiscoveryWarning) -> String {
@@ -85,6 +108,69 @@ pub fn update_failure(locale: Locale, failure: Failure) -> &'static str {
 // UI, native tray and notification text share the same complete dictionaries.
 pub fn label(locale: Locale, key: &str) -> &'static str {
     let (z, e, r) = match key {
+        "settings.engine_mode.title" => ("识别模式", "Recognition Mode", "Режим распознавания"),
+        "settings.engine_mode.subtitle" => (
+            "选择外设的识别方式",
+            "Choose how devices are recognized",
+            "Настройте способ распознавания устройств",
+        ),
+        "settings.engine_mode.normal" => ("普通模式", "Normal", "Обычный режим"),
+        "settings.engine_mode.compatible" => (
+            "兼容模式（实验性）",
+            "Compatible (Experimental)",
+            "Совместимый режим (экспериментальный)",
+        ),
+        "dialog.compatible.title" => (
+            "启用兼容模式？",
+            "Enable compatible mode?",
+            "Включить режим совместимости?",
+        ),
+        "dialog.compatible.message" => (
+            "默认仅扩展已支持接收器的识别范围，新识别的同源设备使用通用名称。如需探测未知型号，可在设置中开启「探测未知设备（实验性）」。",
+            "By default, Compatible mode extends recognition through supported receivers and gives newly recognized sibling devices generic names. To probe for unknown models, enable Probe unknown devices (Experimental) in Settings.",
+            "По умолчанию режим расширяет распознавание через поддерживаемые приёмники и даёт новым устройствам с тем же протоколом общие имена. Для поиска неизвестных моделей включите «Поиск неизвестных устройств (эксп.)» в настройках.",
+        ),
+        "dialog.compatible.confirm" => (
+            "启用兼容模式",
+            "Enable compatible mode",
+            "Включить совместимость",
+        ),
+        "dialog.suggest_compatible.title" => (
+            "未发现新设备，尝试兼容模式？",
+            "No new devices found. Try compatible mode?",
+            "Новые устройства не найдены. Включить режим совместимости?",
+        ),
+        "dialog.suggest_compatible.message" => (
+            "连续扫描或添加键盘均未发现新设备。开启兼容模式可扩展已支持接收器的识别范围；若仍无法识别，可前往「设置」进一步开启「探测未知设备」。",
+            "Repeated scans or keyboard searches found no new devices. Enabling Compatible mode expands recognition for supported receivers; if your device is still missing, you can also enable Probe unknown devices in Settings.",
+            "Повторное сканирование и поиск клавиатуры не обнаружили новых устройств. Режим совместимости расширяет распознавание поддерживаемых приёмников; при необходимости в настройках можно также включить «Поиск неизвестных устройств».",
+        ),
+        "dialog.suggest_compatible.confirm" => (
+            "开启兼容模式",
+            "Enable compatible mode",
+            "Включить совместимость",
+        ),
+        "settings.unknown_probe.title" => (
+            "探测未知设备（实验性）",
+            "Probe unknown devices (Experimental)",
+            "Поиск неизвестных устройств (эксп.)",
+        ),
+        "settings.unknown_probe.subtitle" => (
+            "向未登记的同源无线设备发送只读探测命令",
+            "Send read-only probes to unregistered sibling devices",
+            "Отправка запросов только для чтения на незарегистрированные устройства",
+        ),
+        "dialog.unknown_probe.title" => (
+            "开启未知设备探测？",
+            "Enable unknown device probing?",
+            "Включить поиск неизвестных устройств?",
+        ),
+        "dialog.unknown_probe.message" => (
+            "开启后将向部分方案商的未登记外设发送只读电量探测包，以尝试识别新设备。极少数陌生固件可能不兼容此操作；你可以随时关闭此开关。",
+            "The app will send read-only battery probes to unregistered peripherals from supported chipsets. A few unfamiliar firmwares might not handle probing well. You can turn this off at any time.",
+            "Приложение будет отправлять запросы заряда только для чтения на незарегистрированные устройства поддерживаемых чипсетов. Редкие прошивки могут работать нестабильно; функцию можно отключить в любой момент.",
+        ),
+        "dialog.unknown_probe.confirm" => ("开启探测", "Enable probing", "Включить поиск"),
         "settings.glass.title" => ("磨砂通透度", "Glass Transparency", "Прозрачность стекла"),
         "settings.glass.subtitle" => (
             "仅调节背景，数值越大越通透",
@@ -135,14 +221,32 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "display.channel.mouse" => ("鼠标通道", "Mouse channel", "Канал мыши"),
         "display.channel.keyboard" => ("键盘通道", "Keyboard channel", "Канал клавиатуры"),
         "device.bound" => ("已添加", "Added", "Добавлено"),
-        "device.ready" => ("就绪", "Ready", "Готово"),
+        "device.ready" => ("已发现", "Detected", "Обнаружено"),
         "device.paired" => ("已配对", "Paired", "Сопряжено"),
         "action.close" => ("收起", "Close", "Закрыть"),
+        "toast.probe_diagnostics_copied" => (
+            "已复制脱敏探测诊断信息",
+            "Copied redacted probe diagnostics",
+            "Диагностика скопирована без личных данных",
+        ),
         "toast.saving_failed" => (
             "设置保存失败",
             "Failed to save settings.",
             "Не удалось сохранить настройки.",
         ),
+        "permission.input_monitoring.title" => (
+            "需要「输入监控」权限",
+            "Input Monitoring permission needed",
+            "Требуется доступ к «Мониторингу ввода»",
+        ),
+        "permission.input_monitoring.body" => (
+            "macOS 阻止了部分 HID 接收器的电量读取。请在「输入监控」中授权；更新后若列表中已有旧条目，请先选中点「-」删除，再点「+」重新添加本应用，随后重启应用并重新扫描。",
+            "macOS is blocking battery reads on some HID receivers. Grant access in Input Monitoring. After an update, if an older entry already exists, select it, click “-” to remove it, then click “+” to add this app again and reopen it.",
+            "macOS блокирует чтение заряда некоторых HID-приёмников. Разрешите доступ в «Мониторинге ввода». Если после обновления запись приложения уже есть в списке, выберите её, нажмите «-» для удаления, затем «+» для повторного добавления и перезапустите приложение.",
+        ),
+        "permission.input_monitoring.action" => {
+            ("打开系统设置", "Open System Settings", "Открыть настройки")
+        }
         "app.header_title" => ("无线设备电量", "Device Battery", "Заряд устройств"),
         "app.already_running" => (
             "应用已在运行。请先从托盘退出。",
@@ -203,7 +307,15 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Беспроводное аудиоустройство",
         ),
         "device.offline" => ("已离线", "Offline", "Не в сети"),
+        "device.compatible_only" => (
+            "需在兼容模式开启未知设备探测",
+            "Requires Compatible mode with probing",
+            "Требуется режим совместимости с поиском",
+        ),
         "device.online" => ("正常", "Online", "В сети"),
+        "device.connection.usb" => ("USB 有线", "USB wired", "USB-провод"),
+        "device.connection.rf24" => ("2.4 GHz 无线", "2.4 GHz wireless", "Радиоканал 2,4 ГГц"),
+        "device.connection.bluetooth" => ("蓝牙", "Bluetooth", "Bluetooth"),
         "device.charging" => ("⚡ 充电中", "⚡ Charging", "⚡ Заряжается"),
         "device.wait_update" => ("等待更新", "Waiting for update", "Ожидание обновления"),
         "device.updated_at" => ("更新于 {time}", "Updated at {time}", "Обновлено в {time}"),
@@ -234,7 +346,136 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         ),
         "settings.tray_priority.mouse_first" => ("优先鼠标", "Mouse First", "Мышь"),
         "settings.tray_priority.keyboard_first" => ("优先键盘", "Keyboard First", "Клавиатура"),
+        "settings.tray_priority.bluetooth_first" => {
+            ("优先蓝牙设备", "Bluetooth First", "Устройство Bluetooth")
+        }
+        "settings.tray_priority.audio_first" => ("优先耳机设备", "Headset First", "Гарнитура"),
         "settings.tray_priority.lowest_battery" => ("低电量优先", "Lowest First", "Меньший заряд"),
+        "settings.taskbar_position.title" => (
+            "任务栏小组件位置",
+            "Taskbar Widget Position",
+            "Позиция на панели задач",
+        ),
+        "settings.taskbar_position.subtitle" => (
+            "多设备任务栏电量显示在托盘左侧或任务栏左侧",
+            "Show multi-device battery on tray left or taskbar left",
+            "Показывать заряд устройств слева от трея или панели задач",
+        ),
+        "settings.taskbar_position.tray_left" => ("托盘左侧", "Left of tray", "Слева от трея"),
+        "settings.taskbar_position.taskbar_left" => {
+            ("任务栏左侧", "Left of taskbar", "Слева на панели")
+        }
+        #[cfg(not(target_os = "macos"))]
+        "settings.taskbar_layout.title" => (
+            "任务栏电量排列",
+            "Taskbar Widget Layout",
+            "Макет на панели задач",
+        ),
+        #[cfg(not(target_os = "macos"))]
+        "settings.taskbar_layout.subtitle" => (
+            "选择图标位于百分比上方（更窄）或图标在左侧",
+            "Choose icon above percentage (narrower) or icon on left",
+            "Значок над процентом (уже) или значок слева",
+        ),
+        #[cfg(not(target_os = "macos"))]
+        "settings.taskbar_layout.stacked" => (
+            "图标在上方（更窄）",
+            "Icon above (narrower)",
+            "Значок сверху (уже)",
+        ),
+        #[cfg(not(target_os = "macos"))]
+        "settings.taskbar_layout.inline" => ("图标在左侧", "Icon on left", "Значок слева"),
+        #[cfg(target_os = "macos")]
+        "settings.taskbar_layout.title" => {
+            ("菜单栏多设备排列", "Menu Bar Layout", "Вид в строке меню")
+        }
+        #[cfg(target_os = "macos")]
+        "settings.taskbar_layout.subtitle" => (
+            "多台设备固定在菜单栏时，选择紧凑双行或单行横排",
+            "Compact stacked or single-row layout for multiple menu bar devices",
+            "Компактный двухстрочный или строчный вид в строке меню",
+        ),
+        #[cfg(target_os = "macos")]
+        "settings.taskbar_layout.stacked" => (
+            "紧凑双行（图标在上）",
+            "Compact Stacked",
+            "Компактно (сверху)",
+        ),
+        #[cfg(target_os = "macos")]
+        "settings.taskbar_layout.inline" => {
+            ("单行横排（图标在左）", "Single Row", "В строку (слева)")
+        }
+        "settings.sensor_cpu_temp.title" => (
+            "托盘：CPU 温度",
+            "Tray: CPU temperature",
+            "Трей: температура CPU",
+        ),
+        "settings.sensor_gpu_temp.title" => (
+            "托盘：GPU 温度",
+            "Tray: GPU temperature",
+            "Трей: температура GPU",
+        ),
+        "settings.sensor_cpu_fan.title" => {
+            ("托盘：CPU 风扇", "Tray: CPU fan", "Трей: вентилятор CPU")
+        }
+        "settings.sensor_gpu_fan.title" => {
+            ("托盘：GPU 风扇", "Tray: GPU fan", "Трей: вентилятор GPU")
+        }
+        "settings.sensor_cpu_temp.subtitle"
+        | "settings.sensor_gpu_temp.subtitle"
+        | "settings.sensor_cpu_fan.subtitle"
+        | "settings.sensor_gpu_fan.subtitle" => (
+            "单独的托盘图标，仅在可读取数值时显示",
+            "Separate tray icon, shown only when the value can be read",
+            "Отдельная иконка в трее, видна только при наличии данных",
+        ),
+        "settings.taskbar_backdrop.title" => (
+            "任务栏文字底框",
+            "Taskbar Text Backdrop",
+            "Подложка текста на панели",
+        ),
+        "settings.taskbar_backdrop.subtitle" => (
+            "为多设备电量绘制半透明底框（适用于透明任务栏）",
+            "Add a translucent pill backdrop for transparent taskbars",
+            "Полупрозрачная подложка для прозрачной панели задач",
+        ),
+        #[cfg(target_os = "macos")]
+        "toast.taskbar_pinned" => (
+            "已在菜单栏显示",
+            "Shown in menu bar",
+            "Показано в строке меню",
+        ),
+        #[cfg(not(target_os = "macos"))]
+        "toast.taskbar_pinned" => (
+            "已在任务栏显示",
+            "Shown on taskbar",
+            "Показано на панели задач",
+        ),
+        #[cfg(target_os = "macos")]
+        "toast.taskbar_unpinned" => (
+            "已从菜单栏隐藏",
+            "Hidden from menu bar",
+            "Скрыто из строки меню",
+        ),
+        #[cfg(not(target_os = "macos"))]
+        "toast.taskbar_unpinned" => (
+            "已从任务栏隐藏",
+            "Hidden from taskbar",
+            "Скрыто с панели задач",
+        ),
+        "taskbar.menu.open" => ("打开设备面板", "Open Panel", "Открыть панель"),
+        "taskbar.menu.position" => ("小组件显示位置", "Widget Position", "Позиция виджета"),
+        "taskbar.menu.layout" => ("图标排列方式", "Icon Layout", "Расположение значка"),
+        "taskbar.menu.backdrop" => (
+            "任务栏文字背景",
+            "Taskbar Text Backdrop",
+            "Подложка текста на панели",
+        ),
+        "taskbar.menu.clear" => (
+            "隐藏全部任务栏设备",
+            "Hide All from Taskbar",
+            "Скрыть все с панели задач",
+        ),
         "settings.low_battery.title" => (
             "低电量提醒",
             "Low Battery Alert",
@@ -249,12 +490,39 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "settings.auto_update.title" => {
             ("自动检查更新", "Auto Update Check", "Проверка обновлений")
         }
+        #[cfg(target_os = "macos")]
+        "settings.auto_update.subtitle" => (
+            "自动检查并下载更新，以便手动安装",
+            "Automatically check for and download updates for manual installation",
+            "Автоматически проверять и скачивать обновления для ручной установки",
+        ),
+        #[cfg(not(target_os = "macos"))]
         "settings.auto_update.subtitle" => (
             "启动时自动检测新版本并静默升级",
             "Automatically check updates at startup",
             "Проверять обновления при запуске",
         ),
+        "settings.release_notes_prompt.title" => (
+            "更新内容提醒",
+            "What's New Notifications",
+            "Уведомления об обновлениях",
+        ),
+        "settings.release_notes_prompt.subtitle" => (
+            "版本更新后提示并展示新功能与修复说明",
+            "Notify and show release notes after an update",
+            "Показывать список изменений после обновления",
+        ),
+        #[cfg(target_os = "macos")]
+        "settings.autostart.title" => ("开机自启动", "Launch at Startup", "Запуск с macOS"),
+        #[cfg(target_os = "macos")]
+        "settings.autostart.subtitle" => (
+            "开机后在后台静默运行",
+            "Run quietly in background on macOS startup",
+            "Тихо работать в фоне после запуска macOS",
+        ),
+        #[cfg(not(target_os = "macos"))]
         "settings.autostart.title" => ("开机自启动", "Launch at Startup", "Запуск с Windows"),
+        #[cfg(not(target_os = "macos"))]
         "settings.autostart.subtitle" => (
             "开机后在后台静默运行",
             "Run quietly in background on Windows startup",
@@ -271,9 +539,48 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "settings.theme.dark" => ("暗夜", "Dark", "Тёмное"),
         "dialog.ok" => ("确定", "OK", "ОК"),
         "dialog.cancel" => ("取消", "Cancel", "Отмена"),
+        "dialog.save" => ("保存", "Save", "Сохранить"),
         "dialog.connect" => ("连接", "Connect", "Подключить"),
         "dialog.add" => ("添加", "Add", "Добавить"),
         "dialog.remove" => ("确认移除", "Remove", "Удалить"),
+        "device.edit.title" => ("编辑设备", "Edit device", "Изменить устройство"),
+        "device.edit.name" => ("设备名称", "Device name", "Название устройства"),
+        "device.edit.name_placeholder" => (
+            "留空恢复默认名称",
+            "Leave empty for default",
+            "Оставьте пустым для названия по умолчанию",
+        ),
+        "device.edit.icon" => ("设备图标", "Device icon", "Значок устройства"),
+        "device.edit.icon_auto" => ("自动", "Auto", "Авто"),
+        "device.edit.color" => ("图标颜色 (RGB)", "Icon color (RGB)", "Цвет значка (RGB)"),
+        "device.edit.color_placeholder" => (
+            "#3B82F6 或 59, 130, 246",
+            "#3B82F6 or 59, 130, 246",
+            "#3B82F6 или 59, 130, 246",
+        ),
+        "device.edit.color_hint" => (
+            "支持 #RRGGBB 或 R, G, B，留空使用默认颜色",
+            "Supports #RRGGBB or R, G, B. Leave empty for default.",
+            "Поддерживаются #RRGGBB и R, G, B. Пустое поле — цвет по умолчанию.",
+        ),
+        "device.edit.color_invalid" => (
+            "颜色格式无效，请输入 #RRGGBB 或 R, G, B",
+            "Invalid color. Use #RRGGBB or R, G, B.",
+            "Неверный формат цвета. Используйте #RRGGBB или R, G, B.",
+        ),
+        "device.edit.color_clear" => ("恢复默认", "Reset", "Сбросить"),
+        "dialog.star.title" => (
+            "喜欢这款小工具吗？",
+            "Enjoying this app?",
+            "Нравится приложение?",
+        ),
+        "dialog.star.message" => (
+            "如果它帮到了你，欢迎到 GitHub 项目主页点亮一颗 Star ★ 支持作者持续维护与适配更多无线外设！",
+            "If it helps you track your wireless gear, consider giving it a Star ★ on GitHub to support ongoing updates and new devices.",
+            "Если приложение оказалось полезным, поставьте ему Star ★ на GitHub — это поможет развивать проект и добавлять новые устройства.",
+        ),
+        "dialog.star.action" => ("前往支持 ★", "Star on GitHub", "Поддержать ★"),
+        "dialog.star.later" => ("稍后再说", "Later", "Позже"),
         "keyboard.dialog.title" => ("选择键盘设备", "Select Keyboard Device", "Выбор клавиатуры"),
         "keyboard.dialog.subtitle" => (
             "当前列表已按规则去重，并保留键盘最可信控制接口",
@@ -306,11 +613,43 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Supports standard BLE Battery Service (0x180F) & Classic Headsets",
             "Поддерживаются стандартная служба батареи BLE (0x180F) и классические гарнитуры",
         ),
+        #[cfg(target_os = "macos")]
+        "bluetooth.dialog.loading" => (
+            "正在读取 macOS 已配对蓝牙设备...",
+            "Reading paired Bluetooth devices...",
+            "Чтение сопряжённых Bluetooth-устройств...",
+        ),
+        #[cfg(target_os = "macos")]
+        "bluetooth.dialog.empty" => (
+            "未发现已配对蓝牙设备（请先在系统设置 → 蓝牙中配对）",
+            "No paired Bluetooth devices found (pair in System Settings → Bluetooth first)",
+            "Сопряжённые Bluetooth-устройства не найдены (сначала выполните сопряжение в Системных настройках → Bluetooth)",
+        ),
+        #[cfg(target_os = "macos")]
+        "banner.bluetooth.title" => (
+            "需要蓝牙权限",
+            "Bluetooth permission required",
+            "Требуется доступ к Bluetooth",
+        ),
+        #[cfg(target_os = "macos")]
+        "banner.bluetooth.body" => (
+            "请在系统设置中允许此应用访问蓝牙，以读取蓝牙设备电量。",
+            "Allow this app to access Bluetooth in System Settings to read device battery levels.",
+            "Разрешите приложению доступ к Bluetooth в Системных настройках, чтобы получать уровень заряда устройств.",
+        ),
+        #[cfg(target_os = "macos")]
+        "banner.bluetooth.open" => (
+            "打开蓝牙隐私设置",
+            "Open Bluetooth Privacy Settings",
+            "Открыть настройки доступа к Bluetooth",
+        ),
+        #[cfg(not(target_os = "macos"))]
         "bluetooth.dialog.loading" => (
             "正在读取 Windows 已配对蓝牙设备...",
             "Reading paired Bluetooth devices...",
             "Чтение сопряжённых Bluetooth-устройств...",
         ),
+        #[cfg(not(target_os = "macos"))]
         "bluetooth.dialog.empty" => (
             "未发现已配对蓝牙设备（请先在 Windows 设置中配对蓝牙）",
             "No paired Bluetooth devices found (pair in Windows Settings first)",
@@ -335,6 +674,11 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "硬件设备扫描完成",
             "Hardware scan completed",
             "Сканирование устройств завершено",
+        ),
+        "toast.compatible_mode_enabled" => (
+            "已开启兼容模式，正在重新扫描...",
+            "Compatible mode enabled. Rescanning...",
+            "Режим совместимости включён, повторное сканирование...",
         ),
         "toast.hid_scan_completed" => (
             "接收器扫描完成",
@@ -382,11 +726,6 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Could not reconnect the keyboard.",
             "Не удалось переподключить клавиатуру.",
         ),
-        "toast.preferences_imported" => (
-            "已导入偏好与匹配的设备，待匹配 {pending} 项",
-            "Preferences and matching devices imported. Pending matches: {pending}.",
-            "Настройки и подходящие устройства импортированы. Ожидают сопоставления: {pending}.",
-        ),
         "toast.preview_hardware_unavailable" => (
             "预览模式不访问外设",
             "Preview does not access hardware.",
@@ -424,9 +763,9 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Операция не удалась. Повторите попытку.",
         ),
         "device.add_failed" => (
-            "无法添加设备，请检查连接后重试。",
-            "Could not add the device. Check its connection and try again.",
-            "Не удалось добавить устройство. Проверьте подключение и повторите.",
+            "未能添加设备。",
+            "Could not add the device.",
+            "Не удалось добавить устройство.",
         ),
         "warning.logi_long_endpoint" => (
             "HID++ {pid}：无法确定唯一的长报文端点",
@@ -470,6 +809,27 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         ),
         "update.modal_title" => ("发现新版本", "New Version Found", "Найдена новая версия"),
         "update.notes_title" => ("更新说明", "Release Notes", "Примечания к выпуску"),
+        "update.whats_new_title" => (
+            "已更新至 v{version}",
+            "Updated to v{version}",
+            "Обновлено до v{version}",
+        ),
+        "update.whats_new_subtitle" => (
+            "本次更新内容",
+            "What's New in This Version",
+            "Что нового в этой версии",
+        ),
+        "update.whats_new_balloon" => (
+            "已自动更新至 v{version}，点击托盘图标可查看新功能与更新说明。",
+            "Updated to v{version}. Click the tray icon to see what's new.",
+            "Обновлено до v{version}. Нажмите на значок в трее, чтобы посмотреть изменения.",
+        ),
+        "update.whats_new_loading" => (
+            "正在获取本次更新说明，你也可以直接点击下方按钮查看完整发布页。",
+            "Loading release notes, or open the release page below for full details.",
+            "Загрузка описания обновления. Вы также можете открыть страницу релиза ниже.",
+        ),
+        "update.view_release" => ("查看发布页 ↗", "View Release ↗", "Страница релиза ↗"),
         "update.later" => ("稍后再说", "Later", "Позже"),
         "update.start" => ("立即更新", "Update Now", "Обновить сейчас"),
         "update.cancel" => ("取消下载", "Cancel Download", "Отменить загрузку"),
@@ -570,10 +930,10 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "device.previous" => ("沿用上次读数", "Previous reading", "Прежние показания"),
         "device.full" => ("已充满", "Fully charged", "Заряжено"),
         "device.charging_short" => ("充电中", "Charging", "Заряжается"),
-        "settings.import" => (
-            "导入旧版设置",
-            "Import legacy settings",
-            "Импорт старых настроек",
+        "settings.copy_probe_diagnostics" => (
+            "复制探测诊断",
+            "Copy probe diagnostics",
+            "Скопировать диагностику",
         ),
         "dialog.retry" => ("重试", "Retry", "Повторить"),
         "update.no_notes" => (
@@ -586,6 +946,9 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Signature and file verified",
             "Подпись и файл проверены",
         ),
+        #[cfg(target_os = "macos")]
+        "update.open_finder" => ("在访达中打开", "Show in Finder", "Показать в Finder"),
+        #[cfg(not(target_os = "macos"))]
         "update.install_restart" => (
             "安装并重启",
             "Install & restart",
@@ -600,6 +963,20 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "tray.style" => ("图标样式", "Icon style", "Стиль значка"),
         "tray.quit" => ("退出", "Quit", "Выход"),
         "tray.no_devices" => ("暂无设备", "No devices", "Нет устройств"),
+        "sensor.cpu_temp" => ("CPU 温度", "CPU temperature", "Температура CPU"),
+        "sensor.gpu_temp" => ("GPU 温度", "GPU temperature", "Температура GPU"),
+        "sensor.cpu_fan" => ("CPU 风扇", "CPU fan", "Вентилятор CPU"),
+        "sensor.gpu_fan" => ("GPU 风扇", "GPU fan", "Вентилятор GPU"),
+        "sensor.rpm" => ("转/分", "rpm", "об/мин"),
+        "sensor.asleep" => ("显卡休眠中", "GPU asleep", "видеокарта в режиме сна"),
+        "sensor.source.lhm" => (
+            "LibreHardwareMonitor",
+            "LibreHardwareMonitor",
+            "LibreHardwareMonitor",
+        ),
+        "sensor.source.asus" => ("ASUS", "ASUS", "ASUS"),
+        "sensor.source.d3dkmt" => ("显卡驱动", "graphics driver", "видеодрайвер"),
+        "sensor.source.thermal_zone" => ("ACPI 温区", "ACPI thermal zone", "термозона ACPI"),
         "tray.offline" => ("离线", "Offline", "Не в сети"),
         "tray.more" => (
             "另有 {count} 个设备",
@@ -617,8 +994,32 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compatible_only_offline_hint_is_localized() {
+        for (locale, expected) in [
+            (super::Locale::Zh, "需在兼容模式开启未知设备探测"),
+            (super::Locale::En, "Requires Compatible mode with probing"),
+            (super::Locale::Ru, "Требуется режим совместимости с поиском"),
+        ] {
+            assert_eq!(super::label(locale, "device.compatible_only"), expected);
+        }
+    }
     use super::*;
     use crate::model::Manual;
+
+    #[test]
+    fn locale_tags_use_the_primary_language() {
+        for (tag, expected) in [
+            ("zh-Hans-CN", Locale::Zh),
+            ("zh_CN.UTF-8", Locale::Zh),
+            ("ru-RU", Locale::Ru),
+            ("  ZH  ", Locale::Zh),
+            ("en-US", Locale::En),
+            ("", Locale::En),
+        ] {
+            assert_eq!(Locale::from_locale_tag(tag), expected);
+        }
+    }
 
     #[test]
     fn system_language_uses_primary_language_including_russian_regions() {
@@ -653,7 +1054,15 @@ mod tests {
             .next()
             .unwrap();
         let mut count = 0;
-        for line in dictionary.lines() {
+        let previous = std::iter::once("").chain(dictionary.lines());
+        for (attribute, line) in previous.zip(dictionary.lines()) {
+            if (cfg!(target_os = "macos")
+                && attribute.trim() == r#"#[cfg(not(target_os = "macos"))]"#)
+                || (!cfg!(target_os = "macos")
+                    && attribute.trim() == r#"#[cfg(target_os = "macos")]"#)
+            {
+                continue;
+            }
             if let Some(line) = line.trim().strip_prefix('"')
                 && let Some((key, rest)) = line.split_once('"')
             {
@@ -673,7 +1082,10 @@ mod tests {
                         "brand.logitech"
                             | "brand.razer"
                             | "device.bluetooth_short"
+                            | "device.connection.bluetooth"
                             | "action.add_bluetooth"
+                            | "sensor.source.lhm"
+                            | "sensor.source.asus"
                     ) || label(Locale::Ru, key)
                         .chars()
                         .any(|c| ('А'..='я').contains(&c)),
@@ -694,7 +1106,6 @@ mod tests {
             update_failure(Locale::Ru, Failure::Download),
             "Не удалось скачать обновление."
         );
-        assert!(notice(Locale::Ru, &Notice::PreferencesImported(12)).contains("12"));
         assert!(
             notice(
                 Locale::Ru,
@@ -754,5 +1165,39 @@ mod tests {
             update_failure(Locale::Zh, Failure::Download),
             "下载更新失败"
         );
+    }
+
+    #[test]
+    fn device_request_errors_keep_the_cause_without_guessing_sleep() {
+        for locale in [Locale::Zh, Locale::En, Locale::Ru] {
+            for kind in [Kind::Keyboard, Kind::Bluetooth] {
+                for binding in [false, true] {
+                    for error in [
+                        "Battery read failed: AK820Pro battery query timed out",
+                        "Battery read failed: AK820Pro battery value is unavailable",
+                        "Could not save device settings: Access is denied",
+                        "Device is no longer available",
+                    ] {
+                        let text = device_request_failure(locale, kind, binding, error);
+                        assert!(text.contains(error), "cause lost: {text}");
+                        for guess in ["休眠", "唤醒", "asleep", "wake", "разбудите", "спит"]
+                        {
+                            assert!(!text.contains(guess), "unverified sleep hint: {text}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn macos_input_monitoring_banner_explains_remove_and_readd_after_update() {
+        for locale in [Locale::Zh, Locale::En, Locale::Ru] {
+            let body = label(locale, "permission.input_monitoring.body");
+            assert!(
+                body.contains('-') && body.contains('+'),
+                "missing remove/re-add guidance in {locale:?}: {body}"
+            );
+        }
     }
 }

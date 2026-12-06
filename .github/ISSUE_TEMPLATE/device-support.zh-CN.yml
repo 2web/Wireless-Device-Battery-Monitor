@@ -5,10 +5,41 @@ body:
   - type: markdown
     attributes:
       value: |
-        请提供**完整型号（包含 Pro / Max / SE、代数及版本等后缀）**，并附上**官方驱动下载地址或官方网页驱动地址**。
+        > [!CAUTION]
+        > **提交前必须完成以下两项实测（缺一不可，未按要求测试或瞎勾选将直接关闭）：**
+        >
+        > 1. **先在软件内尝试「兼容模式」**：请打开软件 **「设置 → 识别模式 → 兼容模式（实验性）」**，若仍未发现设备，请继续开启 **「探测未知设备（实验性）」** 并重新扫描。很多设备在兼容模式下已经可以识别并读取电量（可能显示为通用名称）。
+        > 2. **必须亲测确认官方客户端 / 驱动能获取到准确电量**：请确认**你自己当前就能通过官方客户端、官方网页驱动、Windows 系统设置或其他软件/方式读取到该设备的准确电量百分比**。如果你自己用任何软件都看不到准确电量，就没有可供逆向与对照的数据来源，无法适配——**请勿勾选下方确认项，也不要提交适配申请！**
+
+        请提供**完整型号（包含 Pro / Max / SE、代数及版本等后缀）**，并附上**官方驱动下载地址或官方网页驱动地址**（若无官方驱动而是通过其他软件读取电量，请写明软件名称及地址）。
         同一系列、外观相同或 VID 相同，不代表使用相同的电量协议。请按实际连接方式分别描述结果。
 
         详细步骤见 [设备信息采集说明](https://github.com/ZGMFX01A/Wireless-Device-Battery-Monitor/blob/main/docs/device-support.md)。
+
+  - type: checkboxes
+    id: battery-visibility-confirm
+    attributes:
+      label: 提交前强制确认（请勿未实测勾选）
+      description: 必须先亲测「兼容模式」并确认存在可读取准确电量的官方客户端/驱动/方式；瞎勾选将导致申请被直接关闭。
+      options:
+        - label: "我已在本软件中开启「兼容模式（实验性）」及「探测未知设备（实验性）」并重新扫描，且将在下方如实选择测试结果"
+          required: true
+        - label: "我已亲测确认：官方客户端、官方网页驱动、Windows 系统或其他软件目前确实能获取到该设备的准确电量（自己看不到准确电量请勿勾选）"
+          required: true
+
+  - type: dropdown
+    id: compatible-mode-test
+    attributes:
+      label: 兼容模式测试结果（请先在软件内实际测试）
+      description: 请在「设置 → 识别模式」开启「兼容模式（实验性）」；若仍未发现，请继续开启「探测未知设备（实验性）」并重新扫描后再如实选择。
+      options:
+        - "已开「兼容模式」+「探测未知设备」：完全未发现设备"
+        - "已开「兼容模式」+「探测未知设备」：已发现设备，但电量不准 / 无法读取 / 状态异常"
+        - "已开「兼容模式」+「探测未知设备」：电量读取正常，但仅显示通用名称或有轻微异常"
+        - "仅开「兼容模式」（未开启「探测未知设备」）：未发现设备或存在异常"
+        - "普通模式下已有适配但存在异常（如电量不准、误报充电、休眠异常等）"
+    validations:
+      required: true
 
   - type: input
     id: device-model
@@ -22,11 +53,12 @@ body:
   - type: textarea
     id: official-driver
     attributes:
-      label: 官方驱动下载或网页驱动地址
-      description: 至少提供一个与该型号对应的官方地址。下载需先选型号时，请注明选项；网页驱动请给出能打开设备管理界面的地址。
+      label: 官方驱动、网页驱动或可读取电量的软件地址
+      description: 至少提供一个与该型号对应的官方地址。下载需先选型号时，请注明选项；网页驱动请给出能打开设备管理界面的地址。若无官方驱动、而是通过 Windows 系统（如蓝牙电量）或其他软件看到电量，请写明具体软件名称/获取方式及下载地址。
       placeholder: |
         官方驱动下载地址：
         官方网页驱动地址：
+        其他可看到电量的软件名称/获取方式及地址（如适用）：
         页面中需要选择的型号/版本（如有）：
     validations:
       required: true
@@ -80,13 +112,14 @@ body:
   - type: textarea
     id: official-driver-behavior
     attributes:
-      label: 官方驱动中的表现
-      description: 官方驱动是否识别设备、能否显示电量百分比与充电状态？记录同一时间的本软件/官方读数。还请说明官方驱动运行、退出时的结果；未测试请注明。
+      label: 当前可看到准确电量的软件/方式表现（必填具体数值）
+      description: "**必须填写你亲测看到的真实百分比和充电状态（例如“82%，未充电”），严禁含糊填写或猜测。** 如果没有任何客户端、网页驱动或系统设置能看到准确电量，请不要提交此适配请求。需同时记录同一时间本软件（含兼容模式）的读数，以及对照软件运行和退出时的差异。"
       placeholder: |
-        官方驱动识别结果、电量与充电状态：
-        同一时间本软件的读数：
-        官方驱动运行时：
-        官方驱动退出后（网页驱动需关闭相关标签页）：
+        当前通过哪款软件/方式看到准确电量：
+        该软件/方式实际显示的电量百分比与充电状态（必填实测数值）：
+        同一时间本软件（普通/兼容模式）的读数：
+        对照软件运行时：
+        对照软件退出后（网页驱动需关闭相关标签页）：
     validations:
       required: true
 
@@ -95,21 +128,39 @@ body:
       value: |
         ### 采集设备识别信息
 
-        连接并唤醒目标设备，在 **Windows PowerShell** 中完整运行下面的命令。无需填写 VID/PID；命令只读取当前存在的 USB、HID 和常见蓝牙设备节点，不发送电量查询或配置命令。
+        命令只读取当前存在的 Windows PnP 设备节点，**不发送电量查询或配置命令**，无需提前知道 VID/PID。
+
+        #### 方式 A：USB / 2.4G 接收器（推荐：自动插拔差集，仅输出目标设备）
+
+        1. 先**拔下**目标设备的 USB 接收器或数据线（保持其他鼠标/键盘不动）。
+        2. 打开 **Windows PowerShell**，完整粘贴运行下面命令；看到提示后**插回**接收器/数据线，等待 3 秒并按 **Enter**：
 
         ```powershell
-        Get-CimInstance -ClassName Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
-          Where-Object { $_.PNPDeviceID -match '^(USB|HID|BTHENUM|BTHLEDEVICE|BTHLE)\\' } |
+        & {
+          $q = { Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop | Where-Object { $_.PNPDeviceID -match '^(USB|HID)\\' } }
+          $before = @(& $q | Select-Object -ExpandProperty PNPDeviceID)
+          Read-Host "请插入目标设备的 USB 接收器或数据线，等待 3 秒后按 Enter"
+          & $q | Where-Object { $before -notcontains $_.PNPDeviceID } |
+            Sort-Object PNPClass, Name, PNPDeviceID |
+            Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
+              @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
+              @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
+        }
+        ```
+
+        #### 方式 B：蓝牙连接（保持蓝牙已配对、连接并唤醒）
+
+        ```powershell
+        Get-CimInstance Win32_PnPEntity -Filter 'Present = True' -ErrorAction Stop |
+          Where-Object { $_.PNPDeviceID -match '^(BTHENUM|BTHLEDEVICE|BTHLE)\\|^HID\\(\{|.*BTH)' } |
           Sort-Object PNPClass, Name, PNPDeviceID |
           Format-List Name, Manufacturer, PNPClass, Status, ConfigManagerErrorCode, PNPDeviceID,
             @{Name='HardwareID'; Expression={$_.HardwareID -join "`n"}},
             @{Name='CompatibleID'; Expression={$_.CompatibleID -join "`n"}}
         ```
 
-        USB / 2.4G 设备请在**插入接收器或数据线时、拔出后**各运行一次，对比新增或消失的条目，贴出目标设备的**全部相关条目**，包括同 VID/PID 下不同 `MI_XX` / `COLXX` 的条目。
-        仅关闭无线设备通常不会让仍插着的接收器条目消失。蓝牙设备断开后也可能保留配对节点，请注明连接状态，不要仅靠条目是否存在判断在线。
-
-        公开前可遮盖 `PNPDeviceID` 实例路径末段的序列号或蓝牙地址；请保留硬件标识中的 VID、PID、REV、MI、COL、UP、U 等字段。
+        蓝牙设备断开后也可能保留配对节点，请注明 Windows 蓝牙设置中的连接状态，不要仅靠条目存在判断在线。
+        公开前可遮盖 `PNPDeviceID` 实例路径末段的序列号或蓝牙地址；请保留硬件标识中的 VID、PID、REV、MI、COL、UP、U 等字段及同一设备的所有子接口条目。
 
   - type: textarea
     id: device-identification
@@ -136,7 +187,7 @@ body:
     id: screenshots
     attributes:
       label: 截图与补充信息
-      description: 可附本软件、官方驱动的同一时间截图，以及其他异常或错误原文。截图请标明连接方式。
+      description: 强烈建议附上「官方客户端/网页驱动显示准确电量的截图」以及「本软件在兼容模式下的截图」（请标明连接方式），以及任何异常或错误原文。
 
   - type: markdown
     attributes:

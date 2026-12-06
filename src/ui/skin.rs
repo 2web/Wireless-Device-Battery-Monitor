@@ -3,6 +3,11 @@
 // See LICENSE in the repository root for the full terms.
 
 use gpui::{prelude::*, *};
+pub const UI_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "Segoe UI"
+};
 pub const GREEN: u32 = 0x10b981;
 pub const CYAN: u32 = 0x06b6d4;
 pub const RED: u32 = 0xef4444;
@@ -160,17 +165,17 @@ pub enum BatteryTone {
     Critical,
 }
 impl BatteryTone {
-    pub fn for_sample(online: bool, charging: bool, p: u8) -> Self {
+    pub fn for_reading(online: bool, charging: bool, percentage: Option<u8>) -> Self {
         if !online {
             Self::Offline
         } else if charging {
             Self::Charging
-        } else if p >= 50 {
-            Self::Normal
-        } else if p >= 20 {
-            Self::Warning
         } else {
-            Self::Critical
+            match percentage {
+                None | Some(50..) => Self::Normal,
+                Some(20..50) => Self::Warning,
+                Some(0..20) => Self::Critical,
+            }
         }
     }
     pub fn palette(self, dark: bool) -> (u32, u32, u32) {
@@ -191,7 +196,7 @@ impl BatteryTone {
 /// Use a system font, with tabular figures only for changing numeric values.
 pub fn numeric_font() -> Font {
     static FEATURES: std::sync::OnceLock<FontFeatures> = std::sync::OnceLock::new();
-    let mut f = font("Segoe UI");
+    let mut f = font(UI_FONT_FAMILY);
     f.features = FEATURES
         .get_or_init(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
         .clone();
@@ -212,11 +217,15 @@ mod material_tests {
             (50, Normal),
             (100, Normal),
         ] {
-            assert_eq!(BatteryTone::for_sample(true, false, pct), want);
-            assert_eq!(BatteryTone::for_sample(true, true, pct), Charging);
-            assert_eq!(BatteryTone::for_sample(false, true, pct), Offline);
-            assert_eq!(BatteryTone::for_sample(false, false, pct), Offline);
+            assert_eq!(BatteryTone::for_reading(true, false, Some(pct)), want);
+            assert_eq!(BatteryTone::for_reading(true, true, Some(pct)), Charging);
+            assert_eq!(BatteryTone::for_reading(false, true, Some(pct)), Offline);
+            assert_eq!(BatteryTone::for_reading(false, false, Some(pct)), Offline);
         }
+        assert_eq!(BatteryTone::for_reading(true, false, None), Normal);
+        assert_eq!(BatteryTone::for_reading(true, true, None), Charging);
+        assert_eq!(BatteryTone::for_reading(false, false, None), Offline);
+        assert_eq!(BatteryTone::for_reading(true, false, Some(0)), Critical);
     }
     fn luminance(rgb: u32) -> f64 {
         let linear = |v: u32| {
