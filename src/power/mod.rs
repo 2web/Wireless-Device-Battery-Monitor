@@ -5,6 +5,10 @@
 
 #[cfg(windows)]
 pub mod atk;
+#[cfg(windows)]
+pub mod brightness;
+#[cfg(windows)]
+pub mod windows_levers;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
