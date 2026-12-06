@@ -165,6 +165,95 @@ impl Holder {
     }
 }
 
+/// Merge one poll of every source into a snapshot, per metric in priority
+/// order LHM → ASUS → D3DKMT → thermal zone.
+#[cfg(windows)]
+pub fn combine(
+    lhm: [Option<Value>; 4],
+    asus: &asus::AsusValues,
+    gpu: (Option<Value>, Option<Value>),
+    zone: Option<f32>,
+) -> Snapshot {
+    let s = |source| move |value| Sample { value, source };
+    let lhm = |m: Metric| lhm[m as usize].map(s(SensorSource::Lhm));
+    let asus_value = |m: Metric| {
+        match m {
+            Metric::CpuTemp => asus.cpu_temp.map(Value::Celsius),
+            Metric::CpuFan => asus.cpu_fan.map(Value::Rpm),
+            Metric::GpuFan => asus.gpu_fan.map(Value::Rpm),
+            Metric::GpuTemp => None,
+        }
+        .map(s(SensorSource::Asus))
+    };
+    let driver = |m: Metric| {
+        match m {
+            Metric::GpuTemp => gpu.0,
+            Metric::GpuFan => gpu.1,
+            _ => None,
+        }
+        .map(s(SensorSource::D3dkmt))
+    };
+    let thermal = |m: Metric| {
+        (m == Metric::CpuTemp)
+            .then_some(zone)
+            .flatten()
+            .map(|c| Sample {
+                value: Value::Celsius(c),
+                source: SensorSource::ThermalZone,
+            })
+    };
+    ALL.map(|m| pick([lhm(m), asus_value(m), driver(m), thermal(m)]))
+}
+
+/// Poll every source every 2 s on a dedicated thread; `post` receives each
+/// snapshot that differs from the previous one.
+#[cfg(windows)]
+pub fn spawn(
+    post: impl Fn(Snapshot) + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    use std::time::{Duration, Instant};
+    const PERIOD: Duration = Duration::from_secs(2);
+    const LHM_RETRY: Duration = Duration::from_secs(30);
+    std::thread::Builder::new()
+        .name("sensors".into())
+        .spawn(move || {
+            let asus = asus::Asus::open();
+            let mut zones = thermal_zone::ThermalZones::open();
+            let mut gpu = d3dkmt::GpuTracker::default();
+            let mut lhm: Option<lhm::Lhm> = None;
+            let mut lhm_tried: Option<Instant> = None;
+            let mut holders: [Holder; 4] = Default::default();
+            let mut last: Option<Snapshot> = None;
+            loop {
+                if lhm.is_none() && lhm_tried.is_none_or(|t| t.elapsed() >= LHM_RETRY) {
+                    lhm = lhm::Lhm::connect();
+                    lhm_tried = Some(Instant::now());
+                }
+                let lhm_values = match lhm.as_ref().map(lhm::Lhm::read) {
+                    Some(Some(sensors)) => lhm::map_sensors(&sensors),
+                    Some(None) => {
+                        lhm = None;
+                        [None; 4]
+                    }
+                    None => [None; 4],
+                };
+                let asus_values = asus.as_ref().map(asus::Asus::read).unwrap_or_default();
+                let gpu_values = gpu.update(&d3dkmt::enumerate());
+                let zone = zones.as_mut().and_then(thermal_zone::ThermalZones::read);
+                let fresh = combine(lhm_values, &asus_values, gpu_values, zone);
+                let mut snap: Snapshot = [None; 4];
+                for (i, h) in holders.iter_mut().enumerate() {
+                    snap[i] = h.update(fresh[i]);
+                }
+                if last != Some(snap) {
+                    last = Some(snap);
+                    post(snap);
+                }
+                std::thread::sleep(PERIOD);
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +342,40 @@ mod pick_tests {
         for _ in 0..5 {
             assert_eq!(h.update(None), None);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod combine_tests {
+    use super::*;
+
+    #[test]
+    fn combine_routes_each_metric() {
+        let lhm = [None, Some(Value::Celsius(60.0)), None, None];
+        let asus = asus::AsusValues {
+            cpu_fan: Some(4000),
+            gpu_fan: Some(0),
+            cpu_temp: None,
+        };
+        let gpu = (Some(Value::Celsius(57.6)), None);
+        let snap = combine(lhm, &asus, gpu, Some(94.0));
+        let sample = |value, source| Some(Sample { value, source });
+        assert_eq!(
+            snap[0],
+            sample(Value::Celsius(94.0), SensorSource::ThermalZone)
+        );
+        assert_eq!(snap[1], sample(Value::Celsius(60.0), SensorSource::Lhm));
+        assert_eq!(snap[2], sample(Value::Rpm(4000), SensorSource::Asus));
+        assert_eq!(snap[3], sample(Value::Rpm(0), SensorSource::Asus));
+    }
+
+    #[test]
+    fn asus_cpu_temperature_beats_thermal_zone() {
+        let asus = asus::AsusValues {
+            cpu_temp: Some(70.0),
+            ..Default::default()
+        };
+        let snap = combine([None; 4], &asus, (None, None), Some(94.0));
+        assert_eq!(snap[0].map(|s| s.source), Some(SensorSource::Asus));
     }
 }
