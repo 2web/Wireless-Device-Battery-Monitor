@@ -147,6 +147,10 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    if let Some(code) = args.first().and_then(|a| power::armoury::cli(a)) {
+        std::process::exit(code);
+    }
     let res = match args.as_slice() {
         [s] if s == "--version" => {
             println!("{}", env!("APP_VERSION"));

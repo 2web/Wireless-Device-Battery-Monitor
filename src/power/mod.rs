@@ -5,6 +5,8 @@
 
 pub mod apply;
 #[cfg(windows)]
+pub mod armoury;
+#[cfg(windows)]
 pub mod atk;
 #[cfg(windows)]
 pub mod brightness;
