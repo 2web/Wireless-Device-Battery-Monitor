@@ -2348,6 +2348,10 @@ impl Service {
                         | Command::SetTaskbarLayout(_)
                         | Command::SetTaskbarBackdrop(_)
                         | Command::SetSensorIcon(..)
+                        | Command::SetPowerControl(_)
+                        | Command::SetPowerMode(_)
+                        | Command::CyclePowerMode
+                        | Command::SetArmouryDisabled(_)
                         | Command::RecordStarPrompt(_)
                         | Command::MarkReleaseNotesSeen(_)
                         | Command::SetShowReleaseNotesOnUpdate(_)

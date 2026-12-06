@@ -170,6 +170,16 @@ fn default_true() -> bool {
     true
 }
 
+/// Power control (Windows): off by default; while off the app changes nothing.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct PowerPrefs {
+    pub enabled: bool,
+    pub mode: crate::power::PowerMode,
+    /// Armoury Crate was disabled by this app (offer to restore it).
+    pub armoury_disabled: bool,
+}
+
 /// Per-metric switches for the sensor tray icons; all on by default (an icon
 /// still appears only when its value can be read).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -260,6 +270,9 @@ pub struct Prefs {
     /// Which CPU/GPU sensor tray icons may be shown (Windows).
     #[serde(default)]
     pub sensor_icons: SensorIcons,
+    /// Manual power modes (Windows).
+    #[serde(default)]
+    pub power: PowerPrefs,
     /// 上次展示 GitHub Star 支持提示的时间戳（Unix 秒；0 表示尚未展示过）。
     #[serde(default)]
     pub last_star_prompt_at: u64,
@@ -300,6 +313,7 @@ impl Default for Prefs {
             taskbar_layout: Default::default(),
             taskbar_backdrop: false,
             sensor_icons: Default::default(),
+            power: Default::default(),
             last_star_prompt_at: 0,
             last_seen_release_notes_version: String::new(),
             show_release_notes_on_update: true,
@@ -1332,6 +1346,12 @@ pub enum Command {
     SetTaskbarLayout(TaskbarLayout),
     SetTaskbarBackdrop(bool),
     SetSensorIcon(crate::sensors::Metric, bool),
+    /// Turning power control off returns the stored mode to Balanced.
+    SetPowerControl(bool),
+    SetPowerMode(crate::power::PowerMode),
+    /// Fn+F5.
+    CyclePowerMode,
+    SetArmouryDisabled(bool),
     /// 记录已展示 GitHub Star 支持提示的 Unix 时间戳（秒）。
     RecordStarPrompt(u64),
     /// 标记用户已查阅过指定版本的更新说明，防止再次弹出。
@@ -1473,6 +1493,15 @@ impl Prefs {
             Command::SetTaskbarLayout(v) => self.taskbar_layout = v.clone(),
             Command::SetTaskbarBackdrop(v) => self.taskbar_backdrop = *v,
             Command::SetSensorIcon(m, on) => self.sensor_icons.set(*m, *on),
+            Command::SetPowerControl(on) => {
+                self.power.enabled = *on;
+                if !*on {
+                    self.power.mode = crate::power::PowerMode::Balanced;
+                }
+            }
+            Command::SetPowerMode(m) => self.power.mode = *m,
+            Command::CyclePowerMode => self.power.mode = self.power.mode.next(),
+            Command::SetArmouryDisabled(v) => self.power.armoury_disabled = *v,
             Command::RecordStarPrompt(ts) if *ts > 0 => {
                 self.last_star_prompt_at = self.last_star_prompt_at.max(*ts);
             }
@@ -2208,6 +2237,42 @@ mod formal_review_tests {
         assert!(prefs.sensor_icons.enabled(Metric::GpuTemp));
         let json = serde_json::to_string(&prefs).unwrap();
         assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap(), prefs);
+    }
+    #[test]
+    fn legacy_prefs_have_power_control_off() {
+        use crate::power::PowerMode;
+        let p: Prefs = serde_json::from_str(r#"{"glass":30}"#).unwrap();
+        assert_eq!(
+            p.power,
+            PowerPrefs {
+                enabled: false,
+                mode: PowerMode::Balanced,
+                armoury_disabled: false
+            }
+        );
+    }
+    #[test]
+    fn power_commands_change_prefs() {
+        use crate::power::PowerMode;
+        let mut p = Prefs::default();
+        assert!(p.change(&Command::SetPowerControl(true), &[]));
+        assert!(p.change(&Command::SetPowerMode(PowerMode::Battery), &[]));
+        assert!(p.change(&Command::CyclePowerMode, &[]));
+        assert_eq!(p.power.mode, PowerMode::Balanced);
+        assert!(p.change(&Command::SetPowerMode(PowerMode::Gaming), &[]));
+        assert!(p.change(&Command::SetPowerControl(false), &[]));
+        assert_eq!(
+            p.power,
+            PowerPrefs {
+                enabled: false,
+                mode: PowerMode::Balanced,
+                armoury_disabled: false
+            }
+        );
+        assert!(p.change(&Command::SetArmouryDisabled(true), &[]));
+        assert!(p.power.armoury_disabled);
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap(), p);
     }
     #[test]
     fn taskbar_preferences_default_toggle_unbind_resolve_and_round_trip() {

@@ -12,6 +12,8 @@ pub mod brightness;
 pub mod gpu_users;
 #[cfg(windows)]
 pub mod windows_levers;
+#[cfg(windows)]
+pub mod worker;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
