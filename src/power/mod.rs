@@ -3,6 +3,9 @@
 //! levers themselves are Windows only.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg(windows)]
+pub mod atk;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
