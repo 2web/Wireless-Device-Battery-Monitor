@@ -179,7 +179,7 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         ),
         "settings.glass.less" => ("降低通透度", "Less transparent", "Менее прозрачно"),
         "settings.glass.more" => ("提高通透度", "More transparent", "Более прозрачно"),
-        "settings.auto_refresh.title" => ("自动刷新", "Auto Refresh", "Обновление в окне"),
+        "settings.auto_refresh.title" => ("自动刷新", "Auto Refresh", "Обновлять данные"),
         "settings.poll_interval.title" => (
             "电量轮询间隔",
             "Battery Poll Interval",
@@ -190,7 +190,18 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Check online and offline devices at this interval",
             "Проверять устройства в сети и не в сети с этим интервалом",
         ),
+        "settings.rescan_interval.title" => (
+            "定期重新扫描设备",
+            "Periodic Device Rescan",
+            "Периодический поиск устройств",
+        ),
+        "settings.rescan_interval.subtitle" => (
+            "查找重新连接的设备，不改变电量轮询频率",
+            "Find reconnected devices without changing battery polling",
+            "Искать подключившиеся снова устройства без изменения частоты опроса",
+        ),
         "settings.seconds" => ("秒", "s", "с"),
+        "settings.minutes" => ("分钟", "min", "мин"),
         "settings.auto_refresh.subtitle" => (
             "仅控制此窗口的电量状态同步",
             "Synchronize battery status in this window",
@@ -217,6 +228,8 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "display.device.headset" => ("耳机", "Headset", "Гарнитура"),
         "display.device.bluetooth" => ("蓝牙设备", "Bluetooth device", "Устройство Bluetooth"),
         "display.device.receiver24g" => ("2.4G 接收器", "2.4G receiver", "Приёмник 2,4 ГГц"),
+        "demo.mouse" => ("演示鼠标", "Demo mouse", "Демо-мышь"),
+        "demo.keyboard" => ("演示键盘", "Demo keyboard", "Демо-клавиатура"),
         "display.device.unknown" => ("未知设备", "Unknown device", "Неизвестное устройство"),
         "display.channel.mouse" => ("鼠标通道", "Mouse channel", "Канал мыши"),
         "display.channel.keyboard" => ("键盘通道", "Keyboard channel", "Канал клавиатуры"),
@@ -286,6 +299,31 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Scan & bind paired Bluetooth devices",
             "Найти и привязать сопряжённые Bluetooth-устройства",
         ),
+        "history.title" => ("电量历史", "Battery History", "История заряда"),
+        "history.close" => ("关闭", "Close", "Закрыть"),
+        "history.record" => ("本地记录", "Save locally", "Запись"),
+        "history.days" => ("天", "d", "дн."),
+        "history.all" => ("全部设备", "All devices", "Все устройства"),
+        "history.6h" => ("6 小时", "6h", "6 ч"),
+        "history.24h" => ("24 小时", "24h", "24 ч"),
+        "history.7d" => ("7 天", "7d", "7 дн."),
+        "history.empty" => (
+            "这段时间没有有效读数",
+            "No readings in this period",
+            "Нет данных за этот период",
+        ),
+        "history.off" => (
+            "开启下方开关，开始记录电量",
+            "Turn on recording below to start",
+            "Включите запись внизу",
+        ),
+        "history.error" => (
+            "无法读取本地记录",
+            "Cannot read history",
+            "Ошибка чтения истории",
+        ),
+        "history.loading" => ("正在读取…", "Loading…", "Загрузка…"),
+        "history.changes" => ("最近变化", "Recent changes", "Последние изменения"),
         "action.check_update" => ("检查更新", "Check Updates", "Проверить обновления"),
         "tray.menu.refresh_now" => ("立即刷新", "Refresh Now", "Обновить сейчас"),
         "tray.menu.no_device" => (
@@ -365,6 +403,34 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         "settings.taskbar_position.taskbar_left" => {
             ("任务栏左侧", "Left of taskbar", "Слева на панели")
         }
+        "settings.taskbar_monitor.title" => {
+            ("任务栏显示器", "Taskbar Monitor", "Монитор панели задач")
+        }
+        "settings.taskbar_monitor.subtitle" => (
+            "选择在哪块屏幕的任务栏显示电量",
+            "Choose which monitor’s taskbar shows battery levels",
+            "Выберите монитор для отображения заряда на панели задач",
+        ),
+        "settings.taskbar_monitor.primary" => (
+            "主屏（默认）",
+            "Primary monitor (default)",
+            "Основной (по умолчанию)",
+        ),
+        "settings.taskbar_monitor.disconnected" => (
+            "副屏已断开 · 暂用主屏",
+            "Monitor disconnected · using primary",
+            "Монитор отключён · временно на основном",
+        ),
+        "settings.taskbar_monitor.no_taskbar" => (
+            "{monitor}（无可用任务栏，暂用主屏）",
+            "{monitor} (taskbar unavailable; using primary)",
+            "{monitor} (панель недоступна; временно на основном)",
+        ),
+        "settings.taskbar_monitor.now_primary" => (
+            "{monitor}（当前为主屏）",
+            "{monitor} (now the primary monitor)",
+            "{monitor} (теперь основной монитор)",
+        ),
         #[cfg(not(target_os = "macos"))]
         "settings.taskbar_layout.title" => (
             "任务栏电量排列",
@@ -465,6 +531,7 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
         ),
         "taskbar.menu.open" => ("打开设备面板", "Open Panel", "Открыть панель"),
         "taskbar.menu.position" => ("小组件显示位置", "Widget Position", "Позиция виджета"),
+        "taskbar.menu.monitor" => ("显示器", "Monitor", "Монитор"),
         "taskbar.menu.layout" => ("图标排列方式", "Icon Layout", "Расположение значка"),
         "taskbar.menu.backdrop" => (
             "任务栏文字背景",
@@ -502,18 +569,16 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Automatically check updates at startup",
             "Проверять обновления при запуске",
         ),
-        "settings.release_notes_prompt.title" => (
-            "更新内容提醒",
-            "What's New Notifications",
-            "Уведомления об обновлениях",
-        ),
+        "settings.release_notes_prompt.title" => {
+            ("更新内容提醒", "Show What's New", "Показывать изменения")
+        }
         "settings.release_notes_prompt.subtitle" => (
             "版本更新后提示并展示新功能与修复说明",
             "Notify and show release notes after an update",
             "Показывать список изменений после обновления",
         ),
         #[cfg(target_os = "macos")]
-        "settings.autostart.title" => ("开机自启动", "Launch at Startup", "Запуск с macOS"),
+        "settings.autostart.title" => ("开机自启动", "Launch at Startup", "Автозапуск"),
         #[cfg(target_os = "macos")]
         "settings.autostart.subtitle" => (
             "开机后在后台静默运行",
@@ -521,7 +586,7 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Тихо работать в фоне после запуска macOS",
         ),
         #[cfg(not(target_os = "macos"))]
-        "settings.autostart.title" => ("开机自启动", "Launch at Startup", "Запуск с Windows"),
+        "settings.autostart.title" => ("开机自启动", "Launch at Startup", "Автозапуск"),
         #[cfg(not(target_os = "macos"))]
         "settings.autostart.subtitle" => (
             "开机后在后台静默运行",

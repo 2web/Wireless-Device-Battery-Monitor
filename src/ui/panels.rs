@@ -250,7 +250,11 @@ impl Panel {
                         )
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.settings_open = !s.settings_open;
-                            s.popup = false;
+                            s.popup = None;
+                            #[cfg(windows)]
+                            if s.settings_open {
+                                s.refresh_taskbar_monitors();
+                            }
                             s.close_modal(cx);
                         })),
                     )
@@ -776,7 +780,7 @@ impl Panel {
         }
         seg
     }
-    fn step(
+    pub(super) fn step(
         &self,
         id: &str,
         value: String,
@@ -814,7 +818,7 @@ impl Panel {
             )
             .child(b("plus", "+", plus))
     }
-    fn switch(
+    pub(super) fn switch(
         &self,
         id: &'static str,
         on: bool,
@@ -858,6 +862,116 @@ impl Panel {
                 }
             }))
     }
+    fn settings_chooser(
+        &self,
+        id: &'static str,
+        popup: SettingsPopup,
+        current: SharedString,
+        options: impl IntoIterator<Item = (SharedString, Command, bool)>,
+        k: Skin,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut chooser = col().relative().flex_none().child(
+            action(id)
+                .gap(px(5.))
+                .px(px(10.))
+                .min_h(px(29.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(k.line())
+                .bg(k.control())
+                .child(txt(current, 12., k.text()).min_w_0().whitespace_normal())
+                .child(txt("▾", 10., k.dim()))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if s.popup == Some(popup) {
+                        s.popup = None;
+                    } else {
+                        #[cfg(windows)]
+                        if popup == SettingsPopup::TaskbarMonitor {
+                            s.refresh_taskbar_monitors();
+                        }
+                        s.popup = Some(popup);
+                    }
+                    cx.stop_propagation();
+                    cx.notify()
+                })),
+        );
+        if self.popup == Some(popup) {
+            let mut items = col()
+                .max_w(px(300.))
+                .min_w(px(122.))
+                .p(px(3.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(k.line())
+                .bg(k.dialog())
+                .shadow_md();
+            for (i, (name, command, selected)) in options.into_iter().enumerate() {
+                items = items.child(
+                    action(format!("{id}-opt-{i}"))
+                        .min_h(px(26.))
+                        .py(px(4.))
+                        .px(px(8.))
+                        .when(selected, |e| e.bg(k.selected()))
+                        .child(txt(name, 12., k.text()).min_w_0().whitespace_normal())
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.popup = None;
+                            cx.stop_propagation();
+                            s.issue(command.clone(), cx)
+                        })),
+                )
+            }
+            chooser = chooser.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top(px(30.))
+                        .occlude()
+                        .child(items),
+                )
+                .with_priority(1),
+            );
+        }
+        chooser
+    }
+
+    #[cfg(windows)]
+    fn taskbar_monitor_chooser(&self, k: Skin, cx: &mut Context<Self>) -> Div {
+        let saved = self.state.prefs.taskbar_monitor.as_ref();
+        let primary = self.t("settings.taskbar_monitor.primary");
+        let loc = locale(&self.state.prefs);
+        let current = match saved {
+            None => primary.into(),
+            Some(id) => crate::taskbar::saved_monitor_label(&self.taskbar_monitors, id, loc).into(),
+        };
+        let options = std::iter::once((
+            primary.into(),
+            Command::SetTaskbarMonitor(None),
+            saved.is_none(),
+        ))
+        .chain(
+            self.taskbar_monitors
+                .iter()
+                .filter(|m| !m.is_primary)
+                .map(|m| {
+                    (
+                        m.taskbar_label(loc).into(),
+                        Command::SetTaskbarMonitor(Some(m.id.clone())),
+                        saved == Some(&m.id),
+                    )
+                }),
+        );
+        self.settings_chooser(
+            "taskbar-monitor",
+            SettingsPopup::TaskbarMonitor,
+            current,
+            options,
+            k,
+            cx,
+        )
+    }
+
     fn settings(&self, k: Skin, cx: &mut Context<Self>) -> Div {
         let p = &self.state.prefs;
         let mut group =
@@ -927,73 +1041,33 @@ impl Panel {
             })
             .into()
         };
-        let mut chooser = col().relative().flex_none().child(
-            action("priority")
-                .gap(px(5.))
-                .px(px(10.))
-                .h(px(29.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(k.line())
-                .bg(k.control())
-                .child(txt(priority(&p.priority), 12., k.text()))
-                .child(txt("▾", 10., k.dim()))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.popup = !s.popup;
-                    cx.notify()
-                })),
+        let options = [
+            Priority::Mouse,
+            Priority::Keyboard,
+            Priority::Bluetooth,
+            Priority::Audio,
+            Priority::Lowest,
+        ]
+        .into_iter();
+        #[cfg(target_os = "macos")]
+        let options = options.chain(
+            self.state
+                .rows
+                .iter()
+                .filter(|row| p.bound(&row.device) && p.taskbar_pinned(&row.device.id))
+                .map(|row| Priority::Device(row.device.id.clone())),
         );
-        if self.popup {
-            let mut items = col()
-                .min_w(px(122.))
-                .p(px(3.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(k.line())
-                .bg(k.dialog())
-                .shadow_md();
-            let options = [
-                Priority::Mouse,
-                Priority::Keyboard,
-                Priority::Bluetooth,
-                Priority::Audio,
-                Priority::Lowest,
-            ]
-            .into_iter();
-            #[cfg(target_os = "macos")]
-            let options = options.chain(
-                self.state
-                    .rows
-                    .iter()
-                    .filter(|row| p.bound(&row.device) && p.taskbar_pinned(&row.device.id))
-                    .map(|row| Priority::Device(row.device.id.clone())),
-            );
-            for (i, v) in options.enumerate() {
-                items = items.child(
-                    action(format!("priority-opt-{i}"))
-                        .h(px(26.))
-                        .px(px(8.))
-                        .whitespace_nowrap()
-                        .when(p.priority == v, |e| e.bg(k.selected()))
-                        .child(txt(priority(&v), 12., k.text()))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.popup = false;
-                            s.issue(Command::SetPriority(v.clone()), cx)
-                        })),
-                )
-            }
-            chooser = chooser.child(
-                deferred(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .top(px(30.))
-                        .occlude()
-                        .child(items),
-                )
-                .with_priority(1),
-            );
-        }
+        let chooser = self.settings_chooser(
+            "priority",
+            SettingsPopup::TrayPriority,
+            priority(&p.priority),
+            options.map(|v| {
+                let selected = p.priority == v;
+                (priority(&v), Command::SetPriority(v), selected)
+            }),
+            k,
+            cx,
+        );
         group = group.child(self.group("tray_priority", k, false, chooser));
         #[cfg(windows)]
         {
@@ -1018,6 +1092,12 @@ impl Panel {
                     k,
                     cx,
                 ),
+            ));
+            group = group.child(self.group(
+                "taskbar_monitor",
+                k,
+                true,
+                self.taskbar_monitor_chooser(k, cx),
             ));
         }
         group = group.child(self.group(
@@ -1147,7 +1227,7 @@ impl Panel {
                 ),
             ),
         );
-        for (key, on, cmd) in [
+        let toggles = [
             ("auto_refresh", self.live, None),
             ("auto_update", p.auto_update, Some(Command::AutoUpdate)),
             (
@@ -1158,8 +1238,31 @@ impl Panel {
                 )),
             ),
             ("autostart", self.state.autostart, Some(Command::Autostart)),
-        ] {
-            group = group.child(self.group(key, k, false, self.switch(key, on, cmd, k, cx)))
+        ];
+        for pair in toggles.chunks(2) {
+            group = group.child(div().flex().w_full().gap(px(10.)).children(pair.iter().map(
+                |&(key, on, ref cmd)| {
+                    row()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h(px(52.))
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(k.line())
+                        .bg(k.grad(false))
+                        .child(
+                            txt(self.t(&format!("settings.{key}.title")), 13., k.text())
+                                .font_weight(FontWeight::MEDIUM)
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal(),
+                        )
+                        .child(self.switch(key, on, cmd.clone(), k, cx))
+                },
+            )));
         }
         group = group.child(
             self.group(
@@ -1178,6 +1281,33 @@ impl Panel {
                         .into_iter()
                         .find(|v| *v > p.poll_interval_secs)
                         .map(Command::SetPollInterval),
+                    k,
+                    cx,
+                ),
+            ),
+        );
+        let rescan = p.rescan_interval_secs;
+        group = group.child(
+            self.group(
+                "rescan_interval",
+                k,
+                false,
+                self.step(
+                    "rescan-interval",
+                    if rescan == 0 {
+                        self.t("settings.off").into()
+                    } else {
+                        format!("{} {}", rescan / 60, self.t("settings.minutes"))
+                    },
+                    RESCAN_INTERVALS
+                        .into_iter()
+                        .rev()
+                        .find(|v| *v < rescan)
+                        .map(Command::SetRescanInterval),
+                    RESCAN_INTERVALS
+                        .into_iter()
+                        .find(|v| *v > rescan)
+                        .map(Command::SetRescanInterval),
                     k,
                     cx,
                 ),
@@ -1259,10 +1389,15 @@ impl Panel {
                 ),
             ));
         }
+        let button_padding = if locale(p) == strings::Locale::Ru {
+            8.
+        } else {
+            16.
+        };
         let check = action("updates")
             .gap(px(6.))
             .h(px(34.))
-            .px(px(16.))
+            .px(px(button_padding))
             .bg(k.grad(false))
             .rounded(px(8.))
             .border_1()
@@ -1294,6 +1429,20 @@ impl Panel {
                     .mt(px(14.))
                     .gap(px(8.))
                     .child(check)
+                    .child(
+                        action("history")
+                            .gap(px(6.))
+                            .h(px(34.))
+                            .px(px(button_padding))
+                            .rounded(px(8.))
+                            .bg(k.grad(false))
+                            .border_1()
+                            .border_color(k.line())
+                            .hover(move |d| d.bg(k.selected()))
+                            .child(icon("history", 14., k.sub()))
+                            .child(txt(self.t("history.title"), 12., k.sub()))
+                            .on_click(cx.listener(|s, _, _, cx| s.open_history(cx))),
+                    )
                     .when(p.unknown_probe_enabled(), |r| {
                         r.child(
                             action("copy-probe-diagnostics")
@@ -1488,21 +1637,28 @@ impl Render for Panel {
                     ),
             )
         }
-        root.on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
-            if e.keystroke.key == "escape" {
-                if s.modal.is_some() || s.popup {
-                    s.popup = false;
-                    s.close_modal(cx);
-                } else {
-                    s.hide(w, cx)
+        root.id("panel")
+            .when(self.popup.is_some(), |root| {
+                root.on_click(cx.listener(|s, _, _, cx| {
+                    s.popup = None;
+                    cx.notify();
+                }))
+            })
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" {
+                    if s.modal.is_some() || s.popup.is_some() {
+                        s.popup = None;
+                        s.close_modal(cx);
+                    } else {
+                        s.hide(w, cx)
+                    }
+                    cx.stop_propagation()
+                } else if e.keystroke.key == "enter"
+                    && matches!(s.modal, Some(Dialog::EditDevice { .. }))
+                {
+                    s.submit_edit_dialog(cx);
+                    cx.stop_propagation()
                 }
-                cx.stop_propagation()
-            } else if e.keystroke.key == "enter"
-                && matches!(s.modal, Some(Dialog::EditDevice { .. }))
-            {
-                s.submit_edit_dialog(cx);
-                cx.stop_propagation()
-            }
-        }))
+            }))
     }
 }
