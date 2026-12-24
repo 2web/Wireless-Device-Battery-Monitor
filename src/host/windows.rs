@@ -158,6 +158,9 @@ enum Msg {
     UpdateHandoff(Result<std::process::ChildStdin, String>),
     Install(bool),
     Sensors(crate::sensors::Snapshot),
+    Power(crate::power::worker::PowerEvent),
+    /// Result of the elevated Armoury Crate copy: Ok(false) = UAC declined.
+    Armoury(crate::power::armoury::Action, Result<bool, String>),
     Quit,
 }
 #[derive(Clone)]
@@ -168,6 +171,101 @@ impl Bus {
             unsafe {
                 PostThreadMessageW(self.1, WAKE, 0, 0);
             }
+        }
+    }
+}
+/// Power modes on the tray thread: the power worker, the Fn+F5 listener and the
+/// elevated Armoury Crate copies (each waits for UAC on its own thread).
+struct PowerHost {
+    bus: Bus,
+    demo: bool,
+    worker: Option<Sender<crate::power::worker::PowerMsg>>,
+    hotkey: Option<crate::power::hotkey::Stop>,
+}
+impl PowerHost {
+    fn start(bus: &Bus, demo: bool, prefs: crate::model::PowerPrefs) -> Self {
+        use crate::power::PowerStep;
+        let mut host = Self {
+            bus: bus.clone(),
+            demo,
+            worker: None,
+            hotkey: None,
+        };
+        if prefs.enabled {
+            host.run(PowerStep::Apply(prefs.mode));
+            host.run(PowerStep::StartHotkey);
+        }
+        host
+    }
+    fn send(&mut self, m: crate::power::worker::PowerMsg) {
+        if self.worker.is_none() {
+            let b = self.bus.clone();
+            match crate::power::worker::spawn(move |e| b.post(Msg::Power(e))) {
+                Ok(tx) => self.worker = Some(tx),
+                Err(e) => eprintln!("Power thread: {e}"),
+            }
+        }
+        if let Some(tx) = &self.worker
+            && tx.send(m).is_err()
+        {
+            self.worker = None;
+        }
+    }
+    fn armoury(&self, action: crate::power::armoury::Action) {
+        use crate::power::armoury::{self, Action};
+        let b = self.bus.clone();
+        let spawned = thread::Builder::new()
+            .name("armoury".into())
+            .spawn(move || {
+                let result = match action {
+                    // Nothing to disable: no UAC prompt.
+                    Action::Disable if !armoury::running() => return,
+                    Action::Disable => armoury::run_elevated("--disable-armoury-crate"),
+                    Action::Restore => armoury::run_elevated("--restore-armoury-crate"),
+                };
+                b.post(Msg::Armoury(action, result));
+            });
+        if let Err(e) = spawned {
+            eprintln!("Armoury thread: {e}");
+        }
+    }
+    /// Sleep/screen/disk for Gaming; runs on the tray thread, which lives as
+    /// long as the app, so the execution state holds until the next call.
+    fn stay_awake(&self, svc: &Service) {
+        if self.demo {
+            return;
+        }
+        let prefs = svc.state.lock().unwrap().prefs.power.clone();
+        let saved =
+            crate::power::awake::sync(crate::power::keeps_awake(&prefs), prefs.disk_idle_saved);
+        if saved != prefs.disk_idle_saved
+            && let Err(e) = svc.command(Command::SetDiskIdleSaved(saved))
+        {
+            eprintln!("Saving the disk timeout: {e}");
+        }
+    }
+    /// Every step except `OfferRestore` (a balloon, shown by the caller).
+    fn run(&mut self, step: crate::power::PowerStep) {
+        use crate::power::{PowerStep, armoury::Action, worker::PowerMsg};
+        if self.demo {
+            return;
+        }
+        match step {
+            PowerStep::DisableArmoury => self.armoury(Action::Disable),
+            PowerStep::Apply(mode) => self.send(PowerMsg::Apply(mode)),
+            PowerStep::Off => self.send(PowerMsg::Off),
+            PowerStep::StartHotkey if self.hotkey.is_none() => {
+                let b = self.bus.clone();
+                match crate::power::hotkey::spawn(move || {
+                    b.post(Msg::Action(Command::CyclePowerMode))
+                }) {
+                    Ok(stop) => self.hotkey = Some(stop),
+                    Err(e) => eprintln!("Hotkey thread: {e}"),
+                }
+            }
+            PowerStep::StartHotkey => (),
+            PowerStep::StopHotkey => self.hotkey = None,
+            PowerStep::OfferRestore => (),
         }
     }
 }
@@ -389,6 +487,8 @@ impl Drop for WindowProcess {
 struct MenuKey {
     locale: Locale,
     labels: Vec<String>,
+    /// Current power mode while power control is on.
+    power: Option<crate::power::PowerMode>,
 }
 #[derive(Debug, PartialEq, Eq)]
 struct TrayView {
@@ -425,6 +525,7 @@ impl TrayView {
             menu: MenuKey {
                 locale: locale(&s.prefs),
                 labels,
+                power: s.prefs.power.enabled.then_some(s.prefs.power.mode),
             },
             taskbar: crate::taskbar::Content::of(s, appearance.dark),
         }
@@ -458,6 +559,24 @@ fn menu(key: &MenuKey) -> Menu {
         let _ = styles.append(&MenuItem::with_id(id, label(locale, key), true, None));
     }
     let _ = m.append(&styles);
+    if let Some(current) = key.power {
+        let power = tray_icon::menu::Submenu::new(label(locale, "tray.power"), true);
+        for mode in crate::power::MODES {
+            let text = label(locale, &format!("power.mode.{}", mode.key()));
+            let text = if mode == current {
+                format!("✓ {text}")
+            } else {
+                text.to_owned()
+            };
+            let _ = power.append(&MenuItem::with_id(
+                format!("power-{}", mode.key()),
+                text,
+                true,
+                None,
+            ));
+        }
+        let _ = m.append(&power);
+    }
     let _ = m.append(&tray_icon::menu::PredefinedMenuItem::separator());
     let _ = m.append(&MenuItem::with_id(
         "quit",
@@ -713,6 +832,9 @@ pub fn run(demo: bool) -> Result<(), AppError> {
             crate::taskbar::Action::SetPosition(pos) => {
                 tb_bus.post(Msg::Action(Command::SetTaskbarPosition(pos)))
             }
+            crate::taskbar::Action::SetMonitor(monitor) => {
+                tb_bus.post(Msg::Action(Command::SetTaskbarMonitor(monitor)))
+            }
             crate::taskbar::Action::SetLayout(layout) => {
                 tb_bus.post(Msg::Action(Command::SetTaskbarLayout(layout)))
             }
@@ -770,7 +892,14 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         "number" => b.post(Msg::Action(Command::SetStyle(Style::Number))),
         "circle" => b.post(Msg::Action(Command::SetStyle(Style::Circle))),
         "refresh" => b.post(Msg::Action(Command::Refresh)),
-        _ => (),
+        id => {
+            if let Some(m) = crate::power::MODES
+                .into_iter()
+                .find(|m| id == format!("power-{}", m.key()))
+            {
+                b.post(Msg::Action(Command::SetPowerMode(m)))
+            }
+        }
     }));
     if !demo {
         let b = bus.clone();
@@ -778,6 +907,9 @@ pub fn run(demo: bool) -> Result<(), AppError> {
             eprintln!("Sensor polling thread: {e}");
         }
     }
+    let mut power = PowerHost::start(&bus, demo, svc.state.lock().unwrap().prefs.power.clone());
+    // Also restores the disk timeout if the app died in Gaming.
+    power.stay_awake(&svc);
     let mut gui: Option<WindowProcess> = None;
     let mut serial = 0;
     let mut pending = None;
@@ -1143,10 +1275,73 @@ pub fn run(demo: bool) -> Result<(), AppError> {
                         bus.post(Msg::Data)
                     }
                 }
+                Msg::Action(Command::RestoreArmoury) => {
+                    if !demo {
+                        power.armoury(crate::power::armoury::Action::Restore);
+                    }
+                }
+                Msg::Power(event) => {
+                    use crate::power::worker::PowerEvent;
+                    let loc = tray_view.menu.locale;
+                    let text = match event {
+                        PowerEvent::Applied(mode, report) => {
+                            for (lever, e) in &report.failed {
+                                eprintln!("Power mode {mode:?}: {lever:?}: {e}");
+                            }
+                            crate::power::report_notice(loc, &report)
+                        }
+                        PowerEvent::Drift(levers) => Some(crate::power::drift_notice(loc, &levers)),
+                    };
+                    if let Some(text) = text {
+                        balloon(&tray, label(loc, "power.notice.title"), &text);
+                    }
+                }
+                Msg::Armoury(action, result) => {
+                    use crate::power::armoury::Action;
+                    let loc = tray_view.menu.locale;
+                    let notice = match (action, result) {
+                        (Action::Disable, Ok(true)) => {
+                            bus.post(Msg::Action(Command::SetArmouryDisabled(true)));
+                            None
+                        }
+                        (Action::Restore, Ok(true)) => {
+                            bus.post(Msg::Action(Command::SetArmouryDisabled(false)));
+                            None
+                        }
+                        (Action::Disable, Ok(false)) => {
+                            Some(label(loc, "power.notice.uac_declined").to_owned())
+                        }
+                        (Action::Restore, Ok(false)) => None,
+                        (_, Err(e)) => {
+                            eprintln!("Armoury Crate {action:?}: {e}");
+                            Some(label(loc, "power.notice.armoury_failed").replace("{error}", &e))
+                        }
+                    };
+                    if let Some(text) = notice {
+                        balloon(&tray, label(loc, "power.notice.title"), &text);
+                    }
+                }
                 Msg::Action(c) => {
+                    let old = svc.state.lock().unwrap().prefs.power.clone();
                     if let Err(e) = svc.command(c) {
                         eprintln!("Application command failed: {e}");
                         svc.state.lock().unwrap().note = Some(Notice::OperationFailed);
+                    }
+                    let new = svc.state.lock().unwrap().prefs.power.clone();
+                    if crate::power::keeps_awake(&old) != crate::power::keeps_awake(&new) {
+                        power.stay_awake(&svc);
+                    }
+                    for step in crate::power::power_transition(&old, &new) {
+                        if step == crate::power::PowerStep::OfferRestore {
+                            let loc = tray_view.menu.locale;
+                            balloon(
+                                &tray,
+                                label(loc, "power.notice.title"),
+                                label(loc, "power.notice.restore_offer"),
+                            );
+                        } else {
+                            power.run(step);
+                        }
                     }
                     bus.post(Msg::Data)
                 }
@@ -1244,6 +1439,7 @@ mod audit_tray {
             let m = menu(&MenuKey {
                 locale,
                 labels: vec!["Mouse: 69%".into()],
+                power: Some(crate::power::PowerMode::Gaming),
             });
             assert_eq!(m.items().last().unwrap().id().0, "quit");
         }

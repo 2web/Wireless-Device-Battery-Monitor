@@ -122,6 +122,14 @@ fn reading(luid: u64, flags: u32, perf: Option<[u8; 64]>) -> AdapterReading {
     }
 }
 
+/// LUID of the hybrid discrete adapter (laptop dGPU), if any.
+pub fn discrete_luid() -> Option<u64> {
+    enumerate()
+        .into_iter()
+        .find(|a| a.hybrid_discrete && !a.software)
+        .map(|a| a.luid)
+}
+
 /// Every enumerated adapter.
 pub fn enumerate() -> Vec<AdapterReading> {
     let mut e = EnumAdapters2 {

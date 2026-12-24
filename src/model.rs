@@ -14,6 +14,10 @@ use std::{
 };
 pub const POLL_INTERVALS: [u64; 7] = [5, 10, 15, 30, 60, 120, 300];
 pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 30;
+/// 定期重新扫描设备的间隔（秒）；0 为关闭，其余为 1、3、5、10、30 分钟。
+pub const RESCAN_INTERVALS: [u64; 6] = [0, 60, 180, 300, 600, 1800];
+/// 默认关闭定期重扫，旧配置沿用原有发现行为，不增加设备 I/O。
+pub const DEFAULT_RESCAN_INTERVAL_SECS: u64 = 0;
 /// 托盘左键浮窗的默认逻辑尺寸（宽 × 高，单位：逻辑像素）。
 pub const FLYOUT_WINDOW_SIZE: [u32; 2] = [380, 540];
 /// 右键设置窗口的默认逻辑尺寸（宽 × 高，单位：逻辑像素）。
@@ -170,6 +174,18 @@ fn default_true() -> bool {
     true
 }
 
+/// Power control (Windows): off by default; while off the app changes nothing.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct PowerPrefs {
+    pub enabled: bool,
+    pub mode: crate::power::PowerMode,
+    /// Armoury Crate was disabled by this app (offer to restore it).
+    pub armoury_disabled: bool,
+    /// The user's disk timeout (AC, DC seconds) while Gaming has it at "never".
+    pub disk_idle_saved: Option<(u32, u32)>,
+}
+
 /// Per-metric switches for the sensor tray icons; all on by default (an icon
 /// still appears only when its value can be read).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -228,10 +244,15 @@ pub struct Prefs {
     #[serde(default)]
     pub probe_unknown_devices: bool,
     pub auto_update: bool,
+    pub record_history: bool,
+    pub history_days: u8,
     /// Empty means GitHub/system proxy only; defaults provide an automatic fallback.
     pub update_mirrors: Vec<String>,
     pub low: u8,
     pub poll_interval_secs: u64,
+    /// 定期重新扫描设备间隔（秒，0 表示关闭），独立于电量轮询间隔。
+    #[serde(default)]
+    pub rescan_interval_secs: u64,
     pub keyboard: Option<String>,
     /// `keyboard` remains the logical key for names and settings; this is its current transport.
     pub keyboard_connection: Option<KeyboardConnection>,
@@ -251,6 +272,9 @@ pub struct Prefs {
     /// 任务栏多设备小组件的停靠位置。
     #[serde(default)]
     pub taskbar_position: TaskbarPosition,
+    /// 任务栏小组件的目标显示器标识；未设置时跟随主屏。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taskbar_monitor: Option<String>,
     /// 任务栏多设备小组件的图标与百分比布局。
     #[serde(default)]
     pub taskbar_layout: TaskbarLayout,
@@ -260,6 +284,9 @@ pub struct Prefs {
     /// Which CPU/GPU sensor tray icons may be shown (Windows).
     #[serde(default)]
     pub sensor_icons: SensorIcons,
+    /// Manual power modes (Windows).
+    #[serde(default)]
+    pub power: PowerPrefs,
     /// 上次展示 GitHub Star 支持提示的时间戳（Unix 秒；0 表示尚未展示过）。
     #[serde(default)]
     pub last_star_prompt_at: u64,
@@ -284,9 +311,12 @@ impl Default for Prefs {
             engine_mode: EngineMode::default(),
             probe_unknown_devices: false,
             auto_update: false,
+            record_history: false,
+            history_days: 7,
             update_mirrors: vec![crate::update::DEFAULT_MIRROR.into()],
             low: 20,
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
+            rescan_interval_secs: DEFAULT_RESCAN_INTERVAL_SECS,
             keyboard: None,
             keyboard_connection: None,
             bluetooth: Default::default(),
@@ -297,9 +327,11 @@ impl Default for Prefs {
             taskbar_devices: Vec::new(),
             taskbar_hidden_devices: Default::default(),
             taskbar_position: Default::default(),
+            taskbar_monitor: None,
             taskbar_layout: Default::default(),
             taskbar_backdrop: false,
             sensor_icons: Default::default(),
+            power: Default::default(),
             last_star_prompt_at: 0,
             last_seen_release_notes_version: String::new(),
             show_release_notes_on_update: true,
@@ -347,6 +379,11 @@ impl Prefs {
         } else {
             DEFAULT_POLL_INTERVAL_SECS * 1000
         }
+    }
+    /// 返回生效的定期重新扫描间隔（毫秒）；关闭或非合法挡位时返回 `None`。
+    pub fn rescan_ms(&self) -> Option<u64> {
+        (self.rescan_interval_secs > 0 && RESCAN_INTERVALS.contains(&self.rescan_interval_secs))
+            .then(|| self.rescan_interval_secs * 1000)
     }
     pub fn bound(&self, d: &Descriptor) -> bool {
         match d.kind {
@@ -775,8 +812,14 @@ impl Prefs {
         };
         match read() {
             Ok(b) => {
-                let v: Self =
+                let mut v: Self =
                     serde_json::from_slice(&b).map_err(|e| format!("Invalid preferences: {e}"))?;
+                if !(1..=7).contains(&v.history_days) {
+                    v.history_days = 7;
+                }
+                if !RESCAN_INTERVALS.contains(&v.rescan_interval_secs) {
+                    v.rescan_interval_secs = DEFAULT_RESCAN_INTERVAL_SECS;
+                }
                 if v.glass > 100
                     || ![0, 10, 20, 30].contains(&v.low)
                     || !POLL_INTERVALS.contains(&v.poll_interval_secs)
@@ -1007,33 +1050,72 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_release_notes: Option<InstalledReleaseNotes>,
 }
+/// Persist generated names as localization inputs. Literal strings also cover
+/// older history records, which cannot distinguish aliases from generic names.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DeviceLabel {
+    Literal(String),
+    Generic {
+        generic: battery_protocol::GenericName,
+        identity: Option<(ConnectionKind, DeviceCategory)>,
+        previous: usize,
+    },
+}
+impl DeviceLabel {
+    pub fn display(&self, locale: crate::view::strings::Locale) -> String {
+        match self {
+            Self::Literal(name) => name.clone(),
+            Self::Generic {
+                generic,
+                identity,
+                previous,
+            } => {
+                let name = crate::device_display::generic_display_name(generic, *identity, locale);
+                if *previous == 0 {
+                    name
+                } else {
+                    format!("{name} {}", previous + 1)
+                }
+            }
+        }
+    }
+}
+
 impl State {
-    fn numbered_generic_name<'a>(
+    fn device_label<'a>(
         &self,
         device: &Descriptor,
         peers: impl Iterator<Item = &'a Descriptor>,
-    ) -> String {
-        let name = self.prefs.name(device);
-        if self.prefs.engine_mode != EngineMode::Compatible || !self.prefs.uses_generic_name(device)
-        {
-            return name;
-        }
-        let previous = peers
-            .filter(|other| {
-                other.id < device.id
-                    && self.prefs.uses_generic_name(other)
-                    && self.prefs.name(other) == name
-            })
-            .count();
-        if previous == 0 {
-            name
+    ) -> DeviceLabel {
+        let Some(generic) = device
+            .generic_name
+            .as_ref()
+            .filter(|_| self.prefs.uses_generic_name(device))
+        else {
+            return DeviceLabel::Literal(self.prefs.name(device));
+        };
+        let previous = if self.prefs.engine_mode == EngineMode::Compatible {
+            let name = self.prefs.name(device);
+            peers
+                .filter(|other| {
+                    other.id < device.id
+                        && self.prefs.uses_generic_name(other)
+                        && self.prefs.name(other) == name
+                })
+                .count()
         } else {
-            format!("{name} {}", previous + 1)
+            0
+        };
+        DeviceLabel::Generic {
+            generic: generic.clone(),
+            identity: device.identity.as_ref().map(|i| (i.connection, i.category)),
+            previous,
         }
     }
     /// 以稳定设备 ID 为序，为重名的通用名称添加编号。
-    pub fn row_name(&self, row: &Row) -> String {
-        self.numbered_generic_name(
+    pub fn row_label(&self, row: &Row) -> DeviceLabel {
+        self.device_label(
             &row.device,
             self.rows
                 .iter()
@@ -1041,14 +1123,19 @@ impl State {
                 .filter(|other| self.prefs.bound(other)),
         )
     }
+    pub fn row_name(&self, row: &Row) -> String {
+        self.row_label(row)
+            .display(crate::view::locale(&self.prefs))
+    }
     /// 在绑定弹窗中按同品类候选稳定编号，区分重名的通用设备。
     pub fn candidate_name(&self, device: &Descriptor) -> String {
-        self.numbered_generic_name(
+        self.device_label(
             device,
             self.candidates
                 .iter()
                 .filter(|other| other.kind == device.kind),
         )
+        .display(crate::view::locale(&self.prefs))
     }
 
     /// Reconcile against the latest preferences, not a worker's pre-I/O snapshot.
@@ -1236,14 +1323,26 @@ impl State {
             demo: true,
             ..Default::default()
         };
-        for (name, kind, pct, charge) in [
-            ("演示鼠标", Kind::Mouse, 72, Charge::Discharging),
-            ("演示键盘", Kind::Keyboard, 35, Charge::Charging),
+        for (id, key, kind, pct, charge) in [
+            (
+                "demo:mouse",
+                "demo.mouse",
+                Kind::Mouse,
+                72,
+                Charge::Discharging,
+            ),
+            (
+                "demo:keyboard",
+                "demo.keyboard",
+                Kind::Keyboard,
+                35,
+                Charge::Charging,
+            ),
         ] {
             s.rows.push(Row {
                 device: Descriptor {
-                    id: name.into(),
-                    name: name.into(),
+                    id: id.into(),
+                    name: crate::view::strings::label(crate::view::locale(&s.prefs), key).into(),
                     kind,
                     legacy_ids: Vec::new(),
                     identity: None,
@@ -1301,6 +1400,7 @@ pub enum Command {
     SetPriority(Priority),
     SetLow(u8),
     SetPollInterval(u64),
+    SetRescanInterval(u64),
     DeviceRequest(DeviceJob),
     Low,
     Alias(String, String),
@@ -1320,6 +1420,8 @@ pub enum Command {
     QuitGui,
     Autostart,
     AutoUpdate,
+    RecordHistory(bool),
+    HistoryDays(u8),
     CheckUpdate,
     DownloadUpdate,
     CancelUpdate,
@@ -1329,9 +1431,19 @@ pub enum Command {
     ToggleTaskbarDevice(String),
     ClearTaskbarDevices,
     SetTaskbarPosition(TaskbarPosition),
+    SetTaskbarMonitor(Option<String>),
     SetTaskbarLayout(TaskbarLayout),
     SetTaskbarBackdrop(bool),
     SetSensorIcon(crate::sensors::Metric, bool),
+    /// Turning power control off returns the stored mode to Balanced.
+    SetPowerControl(bool),
+    SetPowerMode(crate::power::PowerMode),
+    /// Fn+F5.
+    CyclePowerMode,
+    SetArmouryDisabled(bool),
+    /// Handled by the Windows host (elevated restore), not a prefs change.
+    RestoreArmoury,
+    SetDiskIdleSaved(Option<(u32, u32)>),
     /// 记录已展示 GitHub Star 支持提示的 Unix 时间戳（秒）。
     RecordStarPrompt(u64),
     /// 标记用户已查阅过指定版本的更新说明，防止再次弹出。
@@ -1370,7 +1482,12 @@ impl Prefs {
             Command::SetPollInterval(v) if POLL_INTERVALS.contains(v) => {
                 self.poll_interval_secs = *v
             }
+            Command::SetRescanInterval(v) if RESCAN_INTERVALS.contains(v) => {
+                self.rescan_interval_secs = *v
+            }
             Command::SetStyle(v) => self.style = v.clone(),
+            Command::HistoryDays(days @ 1..=7) => self.history_days = *days,
+            Command::RecordHistory(on) => self.record_history = *on,
             Command::AutoUpdate => self.auto_update = !self.auto_update,
             Command::Glass(x) => self.glass = (self.glass as i16 + *x as i16).clamp(0, 100) as u8,
             Command::Low => {
@@ -1470,9 +1587,26 @@ impl Prefs {
                 }
             }
             Command::SetTaskbarPosition(v) => self.taskbar_position = v.clone(),
+            Command::SetTaskbarMonitor(v) => {
+                self.taskbar_monitor = v
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+            }
             Command::SetTaskbarLayout(v) => self.taskbar_layout = v.clone(),
             Command::SetTaskbarBackdrop(v) => self.taskbar_backdrop = *v,
             Command::SetSensorIcon(m, on) => self.sensor_icons.set(*m, *on),
+            Command::SetPowerControl(on) => {
+                self.power.enabled = *on;
+                if !*on {
+                    self.power.mode = crate::power::PowerMode::Balanced;
+                }
+            }
+            Command::SetPowerMode(m) => self.power.mode = *m,
+            Command::CyclePowerMode => self.power.mode = self.power.mode.next(),
+            Command::SetArmouryDisabled(v) => self.power.armoury_disabled = *v,
+            Command::SetDiskIdleSaved(v) => self.power.disk_idle_saved = *v,
             Command::RecordStarPrompt(ts) if *ts > 0 => {
                 self.last_star_prompt_at = self.last_star_prompt_at.max(*ts);
             }
@@ -2040,6 +2174,48 @@ mod tests {
         }
     }
     #[test]
+    fn rescan_preferences_default_to_off_and_normalize_invalid_intervals() {
+        assert_eq!(Prefs::default().rescan_interval_secs, 0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, r#"{"low":20}"#).unwrap();
+        assert_eq!(Prefs::load(&path).unwrap().rescan_ms(), None);
+        for seconds in [0, 60, 180, 300, 600, 1800, 1, 120, u64::MAX] {
+            std::fs::write(
+                &path,
+                format!(r#"{{"low":20,"rescan_interval_secs":{seconds}}}"#),
+            )
+            .unwrap();
+            let prefs = Prefs::load(&path).unwrap();
+            let expected = match seconds {
+                60 | 180 | 300 | 600 | 1800 => seconds,
+                _ => 0,
+            };
+            assert_eq!(prefs.rescan_interval_secs, expected);
+            assert_eq!(
+                prefs.rescan_ms(),
+                (expected != 0).then_some(expected * 1000)
+            );
+            assert_eq!(prefs.low, 20);
+        }
+    }
+
+    #[test]
+    fn rescan_command_validates_before_changing_preferences() {
+        let mut prefs = Prefs::default();
+        for seconds in [60, 180, 300, 600, 1800, 0] {
+            let command: Command =
+                serde_json::from_value(serde_json::json!({"SetRescanInterval":seconds})).unwrap();
+            assert!(prefs.change(&command, &[]));
+            assert_eq!(prefs.rescan_interval_secs, seconds);
+            assert_eq!(prefs.rescan_ms(), (seconds != 0).then_some(seconds * 1000));
+        }
+        assert!(!prefs.change(&Command::SetRescanInterval(15), &[]));
+        assert_eq!(prefs.rescan_interval_secs, 0);
+        prefs.rescan_interval_secs = u64::MAX;
+        assert_eq!(prefs.rescan_ms(), None);
+    }
+    #[test]
     fn refuse_unknown() {
         assert!(!Prefs::default().change(&Command::Bind("other".into()), &[]))
     }
@@ -2210,6 +2386,56 @@ mod formal_review_tests {
         assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap(), prefs);
     }
     #[test]
+    fn legacy_prefs_have_power_control_off() {
+        use crate::power::PowerMode;
+        let p: Prefs = serde_json::from_str(r#"{"glass":30}"#).unwrap();
+        assert_eq!(
+            p.power,
+            PowerPrefs {
+                enabled: false,
+                mode: PowerMode::Balanced,
+                armoury_disabled: false,
+                disk_idle_saved: None
+            }
+        );
+    }
+    #[test]
+    fn saved_disk_timeout_is_kept_in_prefs() {
+        let mut p = Prefs::default();
+        assert_eq!(p.power.disk_idle_saved, None);
+        assert!(p.change(&Command::SetDiskIdleSaved(Some((30, 30))), &[]));
+        assert_eq!(p.power.disk_idle_saved, Some((30, 30)));
+        let back: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.power.disk_idle_saved, Some((30, 30)));
+        assert!(p.change(&Command::SetDiskIdleSaved(None), &[]));
+        assert_eq!(p.power.disk_idle_saved, None);
+    }
+
+    #[test]
+    fn power_commands_change_prefs() {
+        use crate::power::PowerMode;
+        let mut p = Prefs::default();
+        assert!(p.change(&Command::SetPowerControl(true), &[]));
+        assert!(p.change(&Command::SetPowerMode(PowerMode::Battery), &[]));
+        assert!(p.change(&Command::CyclePowerMode, &[]));
+        assert_eq!(p.power.mode, PowerMode::Balanced);
+        assert!(p.change(&Command::SetPowerMode(PowerMode::Gaming), &[]));
+        assert!(p.change(&Command::SetPowerControl(false), &[]));
+        assert_eq!(
+            p.power,
+            PowerPrefs {
+                enabled: false,
+                mode: PowerMode::Balanced,
+                armoury_disabled: false,
+                disk_idle_saved: None
+            }
+        );
+        assert!(p.change(&Command::SetArmouryDisabled(true), &[]));
+        assert!(p.power.armoury_disabled);
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap(), p);
+    }
+    #[test]
     fn taskbar_preferences_default_toggle_unbind_resolve_and_round_trip() {
         let legacy: Prefs = serde_json::from_str(r#"{"glass":30}"#).unwrap();
         assert!(legacy.taskbar_hidden_devices.is_empty());
@@ -2277,6 +2503,35 @@ mod formal_review_tests {
         assert_eq!(loaded, prefs);
         assert!(prefs.change(&Command::ClearTaskbarDevices, &demo.candidates));
         assert!(!prefs.taskbar_pinned(&mouse_id));
+    }
+
+    #[test]
+    fn taskbar_monitor_defaults_to_primary_and_persists_normalized_id() {
+        let mut prefs: Prefs = serde_json::from_str(r#"{"glass":30}"#).unwrap();
+        assert_eq!(prefs.taskbar_monitor, None);
+        assert!(
+            serde_json::to_value(&prefs)
+                .unwrap()
+                .get("taskbar_monitor")
+                .is_none()
+        );
+
+        let id = r"\\?\DISPLAY#TestMonitor";
+        assert!(prefs.change(&Command::SetTaskbarMonitor(Some(format!("  {id}\t"))), &[]));
+        assert_eq!(prefs.taskbar_monitor.as_deref(), Some(id));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences-v2.json");
+        prefs.save(&path).unwrap();
+        assert_eq!(
+            Prefs::load(&path).unwrap().taskbar_monitor.as_deref(),
+            Some(id)
+        );
+
+        for reset in [Some(" \t ".to_owned()), Some(String::new()), None] {
+            prefs.change(&Command::SetTaskbarMonitor(Some(id.into())), &[]);
+            assert!(prefs.change(&Command::SetTaskbarMonitor(reset), &[]));
+            assert_eq!(prefs.taskbar_monitor, None);
+        }
     }
 
     #[test]

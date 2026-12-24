@@ -11,6 +11,7 @@ use windows_sys::Win32::{
 
 const IOCTL: u32 = 0x0022_240C;
 const DSTS: u32 = 0x5354_5344; // "DSTS" little endian
+const DEVS: u32 = 0x5356_4544; // "DEVS" little endian
 const CPU_FAN: u32 = 0x0011_0013;
 const GPU_FAN: u32 = 0x0011_0014;
 const CPU_TEMP: u32 = 0x0012_0094;
@@ -58,8 +59,16 @@ impl Asus {
         (h != INVALID_HANDLE_VALUE && !h.is_null()).then_some(Self(h))
     }
 
-    fn dsts(&self, device: u32) -> Option<u32> {
-        let input: [u32; 4] = [DSTS, 8, device, 0];
+    pub fn dsts(&self, device: u32) -> Option<u32> {
+        self.call([DSTS, 8, device, 0])
+    }
+
+    /// Set an ATK device; returns the firmware's result word.
+    pub fn devs(&self, device: u32, value: u32) -> Option<u32> {
+        self.call([DEVS, 8, device, value])
+    }
+
+    fn call(&self, input: [u32; 4]) -> Option<u32> {
         let mut output = [0u32; 4];
         let mut returned = 0u32;
         let ok = unsafe {
