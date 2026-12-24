@@ -9,6 +9,8 @@ pub mod armoury;
 #[cfg(windows)]
 pub mod atk;
 #[cfg(windows)]
+pub mod awake;
+#[cfg(windows)]
 pub mod brightness;
 #[cfg(windows)]
 pub mod gpu_users;
@@ -156,6 +158,11 @@ pub fn power_transition(
         }
         _ => Vec::new(),
     }
+}
+
+/// Gaming with power control on: no sleep, no screen-off, no disk power-down.
+pub fn keeps_awake(p: &crate::model::PowerPrefs) -> bool {
+    p.enabled && p.mode == PowerMode::Gaming
 }
 
 fn lever_name(locale: crate::view::strings::Locale, l: Lever) -> &'static str {
@@ -330,11 +337,13 @@ mod tests {
             enabled: true,
             mode: PowerMode::Battery,
             armoury_disabled: true,
+            ..Default::default()
         };
         let off = PowerPrefs {
             enabled: false,
             mode: PowerMode::Balanced,
             armoury_disabled: true,
+            ..Default::default()
         };
         assert_eq!(
             power_transition(&on, &off),
@@ -344,6 +353,22 @@ mod tests {
                 PowerStep::OfferRestore
             ]
         );
+    }
+
+    #[test]
+    fn only_gaming_with_power_control_on_keeps_awake() {
+        let on = |mode| PowerPrefs {
+            enabled: true,
+            mode,
+            ..Default::default()
+        };
+        assert!(keeps_awake(&on(PowerMode::Gaming)));
+        assert!(!keeps_awake(&on(PowerMode::Balanced)));
+        assert!(!keeps_awake(&on(PowerMode::Battery)));
+        assert!(!keeps_awake(&PowerPrefs {
+            mode: PowerMode::Gaming,
+            ..Default::default()
+        }));
     }
 
     #[test]

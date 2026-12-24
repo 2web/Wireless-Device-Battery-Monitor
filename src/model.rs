@@ -178,6 +178,8 @@ pub struct PowerPrefs {
     pub mode: crate::power::PowerMode,
     /// Armoury Crate was disabled by this app (offer to restore it).
     pub armoury_disabled: bool,
+    /// The user's disk timeout (AC, DC seconds) while Gaming has it at "never".
+    pub disk_idle_saved: Option<(u32, u32)>,
 }
 
 /// Per-metric switches for the sensor tray icons; all on by default (an icon
@@ -1354,6 +1356,7 @@ pub enum Command {
     SetArmouryDisabled(bool),
     /// Handled by the Windows host (elevated restore), not a prefs change.
     RestoreArmoury,
+    SetDiskIdleSaved(Option<(u32, u32)>),
     /// 记录已展示 GitHub Star 支持提示的 Unix 时间戳（秒）。
     RecordStarPrompt(u64),
     /// 标记用户已查阅过指定版本的更新说明，防止再次弹出。
@@ -1504,6 +1507,7 @@ impl Prefs {
             Command::SetPowerMode(m) => self.power.mode = *m,
             Command::CyclePowerMode => self.power.mode = self.power.mode.next(),
             Command::SetArmouryDisabled(v) => self.power.armoury_disabled = *v,
+            Command::SetDiskIdleSaved(v) => self.power.disk_idle_saved = *v,
             Command::RecordStarPrompt(ts) if *ts > 0 => {
                 self.last_star_prompt_at = self.last_star_prompt_at.max(*ts);
             }
@@ -2249,10 +2253,23 @@ mod formal_review_tests {
             PowerPrefs {
                 enabled: false,
                 mode: PowerMode::Balanced,
-                armoury_disabled: false
+                armoury_disabled: false,
+                disk_idle_saved: None
             }
         );
     }
+    #[test]
+    fn saved_disk_timeout_is_kept_in_prefs() {
+        let mut p = Prefs::default();
+        assert_eq!(p.power.disk_idle_saved, None);
+        assert!(p.change(&Command::SetDiskIdleSaved(Some((30, 30))), &[]));
+        assert_eq!(p.power.disk_idle_saved, Some((30, 30)));
+        let back: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.power.disk_idle_saved, Some((30, 30)));
+        assert!(p.change(&Command::SetDiskIdleSaved(None), &[]));
+        assert_eq!(p.power.disk_idle_saved, None);
+    }
+
     #[test]
     fn power_commands_change_prefs() {
         use crate::power::PowerMode;
@@ -2268,7 +2285,8 @@ mod formal_review_tests {
             PowerPrefs {
                 enabled: false,
                 mode: PowerMode::Balanced,
-                armoury_disabled: false
+                armoury_disabled: false,
+                disk_idle_saved: None
             }
         );
         assert!(p.change(&Command::SetArmouryDisabled(true), &[]));

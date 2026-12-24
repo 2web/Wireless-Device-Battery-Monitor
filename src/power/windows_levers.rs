@@ -48,7 +48,7 @@ pub fn overlay_of(g: &GUID) -> Option<Overlay> {
 }
 
 /// The overlay functions are exported by powrprof.dll but not by its import library.
-fn powrprof(name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> {
+pub(super) fn powrprof(name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> {
     let dll: Vec<u16> = "powrprof.dll".encode_utf16().chain([0]).collect();
     unsafe {
         // System32 only: never a powrprof.dll planted next to the exe.

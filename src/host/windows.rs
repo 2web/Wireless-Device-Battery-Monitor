@@ -229,6 +229,21 @@ impl PowerHost {
             eprintln!("Armoury thread: {e}");
         }
     }
+    /// Sleep/screen/disk for Gaming; runs on the tray thread, which lives as
+    /// long as the app, so the execution state holds until the next call.
+    fn stay_awake(&self, svc: &Service) {
+        if self.demo {
+            return;
+        }
+        let prefs = svc.state.lock().unwrap().prefs.power.clone();
+        let saved =
+            crate::power::awake::sync(crate::power::keeps_awake(&prefs), prefs.disk_idle_saved);
+        if saved != prefs.disk_idle_saved
+            && let Err(e) = svc.command(Command::SetDiskIdleSaved(saved))
+        {
+            eprintln!("Saving the disk timeout: {e}");
+        }
+    }
     /// Every step except `OfferRestore` (a balloon, shown by the caller).
     fn run(&mut self, step: crate::power::PowerStep) {
         use crate::power::{PowerStep, armoury::Action, worker::PowerMsg};
@@ -890,6 +905,8 @@ pub fn run(demo: bool) -> Result<(), AppError> {
         }
     }
     let mut power = PowerHost::start(&bus, demo, svc.state.lock().unwrap().prefs.power.clone());
+    // Also restores the disk timeout if the app died in Gaming.
+    power.stay_awake(&svc);
     let mut gui: Option<WindowProcess> = None;
     let mut serial = 0;
     let mut pending = None;
@@ -1308,6 +1325,9 @@ pub fn run(demo: bool) -> Result<(), AppError> {
                         svc.state.lock().unwrap().note = Some(Notice::OperationFailed);
                     }
                     let new = svc.state.lock().unwrap().prefs.power.clone();
+                    if crate::power::keeps_awake(&old) != crate::power::keeps_awake(&new) {
+                        power.stay_awake(&svc);
+                    }
                     for step in crate::power::power_transition(&old, &new) {
                         if step == crate::power::PowerStep::OfferRestore {
                             let loc = tray_view.menu.locale;
