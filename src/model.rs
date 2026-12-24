@@ -182,8 +182,35 @@ pub struct PowerPrefs {
     pub mode: crate::power::PowerMode,
     /// Armoury Crate was disabled by this app (offer to restore it).
     pub armoury_disabled: bool,
-    /// The user's disk timeout (AC, DC seconds) while Gaming has it at "never".
-    pub disk_idle_saved: Option<(u32, u32)>,
+    /// The user's disk timeout while Gaming has it at "never".
+    #[serde(deserialize_with = "lenient_disk_saved")]
+    pub disk_idle_saved: Option<DiskSaved>,
+}
+
+/// A power scheme's "turn off hard disk after" (AC, DC seconds), kept to be
+/// restored into that same scheme.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiskSaved {
+    /// Scheme GUID as 32 hex digits; empty: the active scheme at restore time.
+    pub scheme: String,
+    pub ac: u32,
+    pub dc: u32,
+}
+
+/// An earlier test build's bare (AC, DC) pair becomes a value without a scheme
+/// (restored into the active one); anything else unreadable reads as nothing saved.
+fn lenient_disk_saved<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<DiskSaved>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    if let Ok((ac, dc)) = serde_json::from_value::<(u32, u32)>(v.clone()) {
+        return Ok(Some(DiskSaved {
+            scheme: String::new(),
+            ac,
+            dc,
+        }));
+    }
+    Ok(serde_json::from_value(v).ok())
 }
 
 /// Per-metric switches for the sensor tray icons; all on by default (an icon
@@ -1443,7 +1470,7 @@ pub enum Command {
     SetArmouryDisabled(bool),
     /// Handled by the Windows host (elevated restore), not a prefs change.
     RestoreArmoury,
-    SetDiskIdleSaved(Option<(u32, u32)>),
+    SetDiskIdleSaved(Option<DiskSaved>),
     /// 记录已展示 GitHub Star 支持提示的 Unix 时间戳（秒）。
     RecordStarPrompt(u64),
     /// 标记用户已查阅过指定版本的更新说明，防止再次弹出。
@@ -1606,7 +1633,7 @@ impl Prefs {
             Command::SetPowerMode(m) => self.power.mode = *m,
             Command::CyclePowerMode => self.power.mode = self.power.mode.next(),
             Command::SetArmouryDisabled(v) => self.power.armoury_disabled = *v,
-            Command::SetDiskIdleSaved(v) => self.power.disk_idle_saved = *v,
+            Command::SetDiskIdleSaved(v) => self.power.disk_idle_saved = v.clone(),
             Command::RecordStarPrompt(ts) if *ts > 0 => {
                 self.last_star_prompt_at = self.last_star_prompt_at.max(*ts);
             }
@@ -2403,12 +2430,29 @@ mod formal_review_tests {
     fn saved_disk_timeout_is_kept_in_prefs() {
         let mut p = Prefs::default();
         assert_eq!(p.power.disk_idle_saved, None);
-        assert!(p.change(&Command::SetDiskIdleSaved(Some((30, 30))), &[]));
-        assert_eq!(p.power.disk_idle_saved, Some((30, 30)));
+        let saved = DiskSaved {
+            scheme: "381b4222f69441f09685ff5bb260df2e".into(),
+            ac: 30,
+            dc: 30,
+        };
+        assert!(p.change(&Command::SetDiskIdleSaved(Some(saved.clone())), &[]));
         let back: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
-        assert_eq!(back.power.disk_idle_saved, Some((30, 30)));
+        assert_eq!(back.power.disk_idle_saved, Some(saved));
         assert!(p.change(&Command::SetDiskIdleSaved(None), &[]));
         assert_eq!(p.power.disk_idle_saved, None);
+        // An earlier test build wrote a bare (AC, DC) pair of the then-active scheme.
+        let old: Prefs =
+            serde_json::from_str(r#"{"power":{"enabled":true,"disk_idle_saved":[30,30]}}"#)
+                .unwrap();
+        assert!(old.power.enabled);
+        assert_eq!(
+            old.power.disk_idle_saved,
+            Some(DiskSaved {
+                scheme: String::new(),
+                ac: 30,
+                dc: 30
+            })
+        );
     }
 
     #[test]

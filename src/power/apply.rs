@@ -25,11 +25,13 @@ pub trait Levers {
 pub struct EcoBlock {
     pub external_display: bool,
     pub apps: Vec<String>,
+    /// Its users could not be checked: keep it on rather than crash a game.
+    pub unchecked: bool,
 }
 
 impl EcoBlock {
     pub fn is_blocked(&self) -> bool {
-        self.external_display || !self.apps.is_empty()
+        self.external_display || !self.apps.is_empty() || self.unchecked
     }
 }
 
@@ -46,21 +48,32 @@ impl Report {
     }
 }
 
-/// Write `plan`'s value of one lever. `Ok(false)`: Eco skipped because blocked.
-fn write(plan: Plan, l: Lever, levers: &mut dyn Levers) -> Result<bool, String> {
+/// Write `plan`'s value of one lever. `Ok(Some(block))`: Eco skipped because
+/// blocked (one snapshot, reported as is). Eco already as planned is not
+/// rewritten: a redundant write may rescan the GPU.
+fn write(plan: Plan, l: Lever, levers: &mut dyn Levers) -> Result<Option<EcoBlock>, String> {
     match l {
         Lever::Asus => levers.set_asus(plan.asus),
         Lever::Overlay => levers.set_overlay(plan.overlay),
-        Lever::Eco if plan.eco && levers.eco_blockers().is_blocked() => return Ok(false),
-        Lever::Eco => levers.set_eco(plan.eco),
+        Lever::Eco if levers.read_eco() == Some(plan.eco) => Ok(()),
+        Lever::Eco if plan.eco => {
+            let block = levers.eco_blockers();
+            if block.is_blocked() {
+                return Ok(Some(block));
+            }
+            levers.set_eco(true)
+        }
+        Lever::Eco => levers.set_eco(false),
         Lever::Refresh => levers.set_refresh(plan.refresh),
         Lever::Brightness => levers.set_brightness(plan.brightness),
     }
-    .map(|()| true)
+    .map(|()| None)
 }
 
 /// Apply every lever the system has, in order; failures do not stop the rest.
-pub fn apply(plan: Plan, levers: &mut dyn Levers) -> Report {
+/// `brightness: false` on the startup re-apply: brightness is set only when
+/// the user picks a mode.
+pub fn apply(plan: Plan, levers: &mut dyn Levers, brightness: bool) -> Report {
     let mut report = Report::default();
     for l in [
         Lever::Asus,
@@ -69,12 +82,12 @@ pub fn apply(plan: Plan, levers: &mut dyn Levers) -> Report {
         Lever::Refresh,
         Lever::Brightness,
     ] {
-        if !levers.has(l) {
+        if !levers.has(l) || (l == Lever::Brightness && !brightness) {
             continue;
         }
         match write(plan, l, levers) {
-            Ok(true) => {}
-            Ok(false) => report.eco_blocked = Some(levers.eco_blockers()),
+            Ok(None) => {}
+            Ok(Some(block)) => report.eco_blocked = Some(block),
             Err(e) => report.failed.push((l, e)),
         }
     }
@@ -214,7 +227,7 @@ mod tests {
     #[test]
     fn battery_mode_applies_everything_on_a_free_dgpu() {
         let mut f = Fake::all();
-        let r = apply(plan(PowerMode::Battery), &mut f);
+        let r = apply(plan(PowerMode::Battery), &mut f, true);
         assert!(r.is_clean());
         assert_eq!(
             f.writes,
@@ -242,7 +255,7 @@ mod tests {
     fn dgpu_in_use_blocks_only_eco() {
         let mut f = Fake::all();
         f.block.apps = vec!["game".into()];
-        let r = apply(plan(PowerMode::Battery), &mut f);
+        let r = apply(plan(PowerMode::Battery), &mut f, true);
         assert_eq!(
             f.writes,
             [
@@ -256,7 +269,8 @@ mod tests {
             r.eco_blocked,
             Some(EcoBlock {
                 external_display: false,
-                apps: vec!["game".into()]
+                apps: vec!["game".into()],
+                unchecked: false,
             })
         );
         assert!(r.failed.is_empty());
@@ -266,7 +280,7 @@ mod tests {
     fn external_display_blocks_eco() {
         let mut f = Fake::all();
         f.block.external_display = true;
-        let r = apply(plan(PowerMode::Battery), &mut f);
+        let r = apply(plan(PowerMode::Battery), &mut f, true);
         assert!(!f.writes.contains(&Lever::Eco));
         assert!(r.eco_blocked.is_some_and(|b| b.external_display));
     }
@@ -275,7 +289,7 @@ mod tests {
     fn leaving_eco_is_never_blocked() {
         let mut f = Fake::all();
         f.block.apps = vec!["game".into()];
-        let r = apply(plan(PowerMode::Balanced), &mut f);
+        let r = apply(plan(PowerMode::Balanced), &mut f, true);
         assert!(f.writes.contains(&Lever::Eco));
         assert_eq!(f.eco, Some(false));
         assert_eq!(r.eco_blocked, None);
@@ -285,7 +299,7 @@ mod tests {
     fn missing_levers_are_silent_on_non_asus() {
         let mut f = Fake::all();
         f.has = [Lever::Overlay, Lever::Refresh, Lever::Brightness].into();
-        let r = apply(plan(PowerMode::Battery), &mut f);
+        let r = apply(plan(PowerMode::Battery), &mut f, true);
         assert_eq!(
             f.writes,
             [Lever::Overlay, Lever::Refresh, Lever::Brightness]
@@ -297,7 +311,7 @@ mod tests {
     fn one_failing_lever_does_not_stop_the_rest() {
         let mut f = Fake::all();
         f.fail = [Lever::Overlay].into();
-        let r = apply(plan(PowerMode::Gaming), &mut f);
+        let r = apply(plan(PowerMode::Gaming), &mut f, true);
         assert_eq!(r.failed.len(), 1);
         assert_eq!(r.failed[0].0, Lever::Overlay);
         assert_eq!(
@@ -350,5 +364,42 @@ mod tests {
             f.writes,
             [Lever::Asus, Lever::Overlay, Lever::Eco, Lever::Refresh]
         );
+    }
+
+    #[test]
+    fn unverifiable_gpu_users_keep_the_dgpu_on() {
+        let mut f = Fake::all();
+        f.block = EcoBlock {
+            unchecked: true,
+            ..Default::default()
+        };
+        let r = apply(plan(PowerMode::Battery), &mut f, true);
+        assert!(!f.writes.contains(&Lever::Eco));
+        assert_eq!(r.eco_blocked, Some(f.block.clone()));
+    }
+
+    #[test]
+    fn eco_already_as_planned_is_neither_rewritten_nor_reported() {
+        let mut f = Fake::all();
+        f.eco = Some(true);
+        f.block = EcoBlock {
+            external_display: true,
+            ..Default::default()
+        };
+        let r = apply(plan(PowerMode::Battery), &mut f, true);
+        assert!(!f.writes.contains(&Lever::Eco));
+        assert_eq!(r.eco_blocked, None);
+        f.eco = Some(false);
+        f.writes.clear();
+        apply(plan(PowerMode::Gaming), &mut f, true);
+        assert!(!f.writes.contains(&Lever::Eco));
+    }
+
+    #[test]
+    fn startup_reapply_leaves_brightness_alone() {
+        let mut f = Fake::all();
+        apply(plan(PowerMode::Balanced), &mut f, false);
+        assert!(!f.writes.contains(&Lever::Brightness));
+        assert_eq!(f.brightness, None);
     }
 }

@@ -191,8 +191,9 @@ impl PowerHost {
             worker: None,
             hotkey: None,
         };
-        if prefs.enabled {
-            host.run(PowerStep::Apply(prefs.mode));
+        if prefs.enabled && !demo {
+            // Brightness only when the user picks a mode, not at every login.
+            host.send(crate::power::worker::PowerMsg::Resume(prefs.mode));
             host.run(PowerStep::StartHotkey);
         }
         host
@@ -236,8 +237,10 @@ impl PowerHost {
             return;
         }
         let prefs = svc.state.lock().unwrap().prefs.power.clone();
-        let saved =
-            crate::power::awake::sync(crate::power::keeps_awake(&prefs), prefs.disk_idle_saved);
+        let saved = crate::power::awake::sync(
+            crate::power::keeps_awake(&prefs),
+            prefs.disk_idle_saved.clone(),
+        );
         if saved != prefs.disk_idle_saved
             && let Err(e) = svc.command(Command::SetDiskIdleSaved(saved))
         {

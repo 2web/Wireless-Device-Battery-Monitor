@@ -184,6 +184,8 @@ pub fn report_notice(locale: crate::view::strings::Locale, r: &apply::Report) ->
     if let Some(b) = &r.eco_blocked {
         lines.push(if b.external_display {
             label(locale, "power.notice.eco_display").to_owned()
+        } else if b.unchecked && b.apps.is_empty() {
+            label(locale, "power.notice.eco_unchecked").to_owned()
         } else {
             label(locale, "power.notice.eco_apps").replace("{apps}", &b.apps.join(", "))
         });
@@ -381,6 +383,7 @@ mod tests {
             eco_blocked: Some(EcoBlock {
                 external_display: false,
                 apps: vec!["game".into(), "steam".into()],
+                unchecked: false,
             }),
         };
         assert_eq!(
@@ -395,12 +398,24 @@ mod tests {
             eco_blocked: Some(EcoBlock {
                 external_display: true,
                 apps: vec!["game".into()],
+                unchecked: false,
             }),
         };
         assert_eq!(
             report_notice(Locale::Ru, &display).unwrap(),
             "Видеокарта не выключена: подключён внешний монитор\n\
              Не применено: режим питания Windows (активна не сбалансированная схема Windows), частота экрана"
+        );
+        let unchecked = Report {
+            failed: vec![],
+            eco_blocked: Some(EcoBlock {
+                unchecked: true,
+                ..Default::default()
+            }),
+        };
+        assert_eq!(
+            report_notice(Locale::Ru, &unchecked).unwrap(),
+            "Видеокарта не выключена: не удалось проверить, какие программы её используют"
         );
         assert_eq!(
             drift_notice(Locale::Ru, &[Lever::Eco, Lever::Overlay]),

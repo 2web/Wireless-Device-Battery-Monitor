@@ -13,7 +13,10 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 pub const NOT_BALANCED_SCHEME: &str = "power.error.not_balanced_scheme";
 
 pub enum PowerMsg {
+    /// The user picked a mode.
     Apply(PowerMode),
+    /// App start in a saved mode: everything but brightness.
+    Resume(PowerMode),
     /// Power control switched off: back to Balanced, stop reasserting.
     Off,
 }
@@ -106,9 +109,14 @@ impl Levers for SystemLevers {
         brightness::set_brightness(percent)
     }
     fn eco_blockers(&self) -> EcoBlock {
+        let users = gpu_users::dgpu_users();
+        if let Err(e) = &users {
+            eprintln!("dGPU users: {e}");
+        }
         EcoBlock {
             external_display: win::external_display_connected(),
-            apps: gpu_users::dgpu_users(),
+            unchecked: users.is_err(),
+            apps: users.unwrap_or_default(),
         }
     }
 }
@@ -135,15 +143,16 @@ fn run(rx: Receiver<PowerMsg>, post: impl Fn(PowerEvent)) {
     let mut last_ac = None;
     loop {
         match rx.recv_timeout(TICK) {
-            Ok(PowerMsg::Apply(mode)) => {
+            Ok(m @ (PowerMsg::Apply(mode) | PowerMsg::Resume(mode))) => {
                 let p = plan(mode);
                 current = Some(p);
                 guard = Guard::default();
-                post(PowerEvent::Applied(mode, apply(p, &mut levers)));
+                let brightness = matches!(m, PowerMsg::Apply(_));
+                post(PowerEvent::Applied(mode, apply(p, &mut levers, brightness)));
             }
             Ok(PowerMsg::Off) => {
                 current = None;
-                let r = apply(plan(PowerMode::Balanced), &mut levers);
+                let r = apply(plan(PowerMode::Balanced), &mut levers, true);
                 post(PowerEvent::Applied(PowerMode::Balanced, r));
             }
             Err(RecvTimeoutError::Timeout) => {

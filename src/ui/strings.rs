@@ -1049,6 +1049,16 @@ pub fn label(locale: Locale, key: &str) -> &'static str {
             "Режимы питания из программы. Armoury Crate будет отключён (нужно подтверждение администратора)",
         ),
         "settings.power_mode.title" => ("电源", "Power", "Питание"),
+        "settings.power_mode.subtitle" => (
+            "也可在托盘菜单中切换，或按 Fn+F5",
+            "Also from the tray menu or with Fn+F5",
+            "Также из меню в трее или клавишами Fn+F5",
+        ),
+        "power.notice.eco_unchecked" => (
+            "独立显卡未关闭：无法检查哪些程序正在使用它",
+            "Discrete GPU not turned off: could not check which apps use it",
+            "Видеокарта не выключена: не удалось проверить, какие программы её используют",
+        ),
         "settings.armoury_restore.title" => (
             "恢复 Armoury Crate",
             "Restore Armoury Crate",
@@ -1230,6 +1240,16 @@ mod tests {
             }
         }
         assert!(count >= 150);
+    }
+
+    #[test]
+    fn every_power_settings_row_has_a_subtitle() {
+        for key in ["power_control", "power_mode", "armoury_restore"] {
+            for lang in [Locale::Zh, Locale::En, Locale::Ru] {
+                let k = format!("settings.{key}.subtitle");
+                assert_ne!(label(lang, &k), "—", "{lang:?}: {k}");
+            }
+        }
     }
 
     #[test]

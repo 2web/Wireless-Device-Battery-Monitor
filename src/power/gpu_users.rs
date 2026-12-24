@@ -35,7 +35,7 @@ pub fn pids_on(instances: &[String], luid: u64) -> Vec<u32> {
     pids
 }
 
-fn engine_instances() -> Vec<String> {
+fn engine_instances() -> Result<Vec<String>, String> {
     let object: Vec<u16> = "GPU Engine".encode_utf16().chain([0]).collect();
     let (mut nc, mut ni) = (0u32, 0u32);
     unsafe {
@@ -51,7 +51,7 @@ fn engine_instances() -> Vec<String> {
             0,
         );
         if rc as u32 != PDH_MORE_DATA || ni == 0 {
-            return Vec::new();
+            return Err(format!("PdhEnumObjectItems: {:#x}", rc as u32));
         }
         let mut counters = vec![0u16; nc as usize];
         let mut instances = vec![0u16; ni as usize];
@@ -67,13 +67,13 @@ fn engine_instances() -> Vec<String> {
             0,
         ) != 0
         {
-            return Vec::new();
+            return Err("PdhEnumObjectItems".into());
         }
-        instances
+        Ok(instances
             .split(|c| *c == 0)
             .filter(|s| !s.is_empty())
             .map(String::from_utf16_lossy)
-            .collect()
+            .collect())
     }
 }
 
@@ -96,21 +96,20 @@ fn process_name(pid: u32) -> Option<String> {
     }
 }
 
-/// Names of processes holding the discrete GPU, without this app and `dwm`.
-pub fn dgpu_users() -> Vec<String> {
-    let Some(luid) = crate::sensors::d3dkmt::discrete_luid() else {
-        return Vec::new();
-    };
+/// Names of processes holding the discrete GPU, without this app and `dwm`
+/// (`pid N` when the name cannot be read). `Err`: the users cannot be checked.
+pub fn dgpu_users() -> Result<Vec<String>, String> {
+    let luid = crate::sensors::d3dkmt::discrete_luid().ok_or("no discrete GPU LUID")?;
     let me = std::process::id();
-    let mut names: Vec<String> = pids_on(&engine_instances(), luid)
+    let mut names: Vec<String> = pids_on(&engine_instances()?, luid)
         .into_iter()
         .filter(|p| *p != me)
-        .filter_map(process_name)
+        .map(|p| process_name(p).unwrap_or_else(|| format!("pid {p}")))
         .filter(|n| !n.eq_ignore_ascii_case("dwm"))
         .collect();
     names.sort();
     names.dedup();
-    names
+    Ok(names)
 }
 
 #[cfg(test)]
