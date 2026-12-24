@@ -162,7 +162,10 @@ mod tests {
         write_disk_idle(NEVER).unwrap();
         let during = read_disk_idle().unwrap();
         write_disk_idle(before).unwrap();
-        println!("disk idle {before:?} -> {during:?} -> {:?}", read_disk_idle());
+        println!(
+            "disk idle {before:?} -> {during:?} -> {:?}",
+            read_disk_idle()
+        );
         assert_eq!(during, NEVER);
     }
 
