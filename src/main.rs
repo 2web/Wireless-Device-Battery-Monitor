@@ -7,6 +7,7 @@
 mod apple_mobile;
 mod device_display;
 mod entry;
+mod history;
 mod host;
 #[cfg(any(windows, target_os = "macos"))]
 mod icon;
@@ -14,6 +15,7 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 mod menubar;
 mod model;
+mod power;
 #[cfg(windows)]
 mod sensor_icon;
 mod sensors;
@@ -145,6 +147,10 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    #[cfg(windows)]
+    if let Some(code) = args.first().and_then(|a| power::armoury::cli(a)) {
+        std::process::exit(code);
     }
     let res = match args.as_slice() {
         [s] if s == "--version" => {
